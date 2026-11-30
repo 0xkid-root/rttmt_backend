@@ -1,6 +1,5 @@
 package com.rttmt.shared.security;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -9,7 +8,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class SecurityConfigTest {
 
-    private final SecurityConfig securityConfig = new SecurityConfig(new ObjectMapper());
+    private final SecurityConfig securityConfig = new SecurityConfig();
 
     @Test
     @DisplayName("PasswordEncoder should correctly hash and verify passwords using BCrypt")
@@ -25,4 +24,3 @@ class SecurityConfigTest {
         assertThat(encoder.matches("WrongPassword", encoded)).isFalse();
     }
 }
-

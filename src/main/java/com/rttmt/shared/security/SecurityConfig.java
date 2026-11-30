@@ -1,9 +1,8 @@
 package com.rttmt.shared.security;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rttmt.shared.exception.ErrorCode;
-import com.rttmt.shared.response.ApiResponse;
 import jakarta.servlet.http.HttpServletResponse;
+import org.slf4j.MDC;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
@@ -22,19 +21,14 @@ import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
-import java.io.OutputStream;
+import java.io.PrintWriter;
+import java.time.Instant;
 import java.util.List;
 
 @Configuration
 @EnableWebSecurity
 @EnableMethodSecurity
 public class SecurityConfig {
-
-    private final ObjectMapper objectMapper;
-
-    public SecurityConfig(ObjectMapper objectMapper) {
-        this.objectMapper = objectMapper;
-    }
 
     @Bean
     public PasswordEncoder passwordEncoder() {
@@ -82,13 +76,17 @@ public class SecurityConfig {
         return (request, response, authException) -> {
             response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
             response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-            ApiResponse<Void> apiResponse = ApiResponse.failure(
+            response.setCharacterEncoding("UTF-8");
+            String traceId = resolveTraceId();
+            String json = String.format(
+                    "{\"success\":false,\"message\":\"Authentication is required to access this resource\",\"error\":{\"code\":\"%s\",\"message\":\"Authentication required\"},\"timestamp\":\"%s\",\"traceId\":\"%s\"}",
                     ErrorCode.UNAUTHORIZED.getCode(),
-                    "Authentication is required to access this resource"
+                    Instant.now(),
+                    traceId != null ? traceId : ""
             );
-            try (OutputStream out = response.getOutputStream()) {
-                objectMapper.writeValue(out, apiResponse);
-            }
+            PrintWriter writer = response.getWriter();
+            writer.write(json);
+            writer.flush();
         };
     }
 
@@ -97,14 +95,25 @@ public class SecurityConfig {
         return (request, response, accessDeniedException) -> {
             response.setStatus(HttpServletResponse.SC_FORBIDDEN);
             response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-            ApiResponse<Void> apiResponse = ApiResponse.failure(
+            response.setCharacterEncoding("UTF-8");
+            String traceId = resolveTraceId();
+            String json = String.format(
+                    "{\"success\":false,\"message\":\"You do not have permission to access this resource\",\"error\":{\"code\":\"%s\",\"message\":\"Access denied\"},\"timestamp\":\"%s\",\"traceId\":\"%s\"}",
                     ErrorCode.ACCESS_DENIED.getCode(),
-                    "You do not have permission to access this resource"
+                    Instant.now(),
+                    traceId != null ? traceId : ""
             );
-            try (OutputStream out = response.getOutputStream()) {
-                objectMapper.writeValue(out, apiResponse);
-            }
+            PrintWriter writer = response.getWriter();
+            writer.write(json);
+            writer.flush();
         };
     }
-}
 
+    private static String resolveTraceId() {
+        String traceId = MDC.get("traceId");
+        if (traceId == null || traceId.isBlank()) {
+            traceId = MDC.get("correlationId");
+        }
+        return traceId;
+    }
+}
