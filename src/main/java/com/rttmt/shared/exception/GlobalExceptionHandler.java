@@ -45,9 +45,12 @@ public class GlobalExceptionHandler {
                     .build());
         }
         log.warn("Request validation failed with {} field error(s)", fieldErrors.size());
+        String message = fieldErrors.isEmpty()
+                ? "Validation failed for one or more fields"
+                : fieldErrors.get(0).getMessage();
         return ResponseEntity
                 .status(HttpStatus.BAD_REQUEST)
-                .body(ApiResponse.failure(ErrorCode.VALIDATION_FAILED.getCode(), "Validation failed for one or more fields", fieldErrors));
+                .body(ApiResponse.failure("VALIDATION_ERROR", message, fieldErrors));
     }
 
     @ExceptionHandler(ConstraintViolationException.class)

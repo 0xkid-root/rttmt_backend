@@ -1,0 +1,10 @@
+Why I recommend this going forward
+- controller — API endpoints only.
+- dto/request & dto/response — clearly separates incoming and outgoing API data.
+- entity — database model.
+- enums — OTP states and fixed values.
+- repository — database queries.
+- service — OTP business logic.
+- config — OTP configuration and scheduling setup.
+- cleanup — scheduled expired OTP cleanup.
+- EmailOtpErrorCodes — centralized error codes for this module.
