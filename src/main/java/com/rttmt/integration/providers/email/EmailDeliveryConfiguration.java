@@ -79,6 +79,16 @@ public class EmailDeliveryConfiguration {
                 .build();
     }
 
+    /**
+     * MSG91 Widget provider (Mobile OTP). Reuses existing {@link Msg91Properties};
+     * no separate config class. Not a Spring-managed OTP; merely HTTP communication.
+     */
+    @Bean
+    public com.rttmt.integration.msg91.Msg91WidgetProvider msg91WidgetProvider(
+            Msg91Properties msg91Properties, ObjectMapper objectMapper) {
+        return com.rttmt.integration.msg91.Msg91WidgetProvider.create(msg91Properties, objectMapper);
+    }
+
     private static boolean isLocalProfile(Environment environment) {
         return Arrays.stream(environment.getActiveProfiles()).anyMatch(LOCAL_PROFILE::equalsIgnoreCase);
     }

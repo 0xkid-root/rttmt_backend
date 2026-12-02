@@ -47,6 +47,17 @@ public class Msg91Properties {
     /** HTTP read/response timeout. */
     private Duration readTimeout = Duration.ofSeconds(10);
 
+    // ------------------------------ MSG91 Widget (Mobile OTP) ------------------------------
+
+    /** MSG91 Widget API base URL. */
+    private String widgetBaseUrl = "https://api.msg91.com/api/v5/widget";
+
+    /** MSG91 Widget ID. Secret; from configuration; never logged/returned. */
+    private String widgetId = "";
+
+    /** MSG91 Widget TokenAuth. Secret; from configuration; never logged/returned. */
+    private String tokenAuth = "";
+
     public String getBaseUrl() {
         return baseUrl;
     }
@@ -111,12 +122,44 @@ public class Msg91Properties {
         this.readTimeout = readTimeout;
     }
 
+    public String getWidgetBaseUrl() {
+        return widgetBaseUrl;
+    }
+
+    public void setWidgetBaseUrl(String widgetBaseUrl) {
+        this.widgetBaseUrl = widgetBaseUrl;
+    }
+
+    public String getWidgetId() {
+        return widgetId;
+    }
+
+    public void setWidgetId(String widgetId) {
+        this.widgetId = widgetId;
+    }
+
+    public String getTokenAuth() {
+        return tokenAuth;
+    }
+
+    public void setTokenAuth(String tokenAuth) {
+        this.tokenAuth = tokenAuth;
+    }
+
+    /** Fail clearly if MSG91 Widget is used but required settings are missing. */
+    public void validateWidgetRequired() {
+        require(authkey, "rttmt.mail.msg91.authkey");
+        require(widgetBaseUrl, "rttmt.mail.msg91.widget-base-url");
+        require(widgetId, "rttmt.mail.msg91.widget-id");
+        require(tokenAuth, "rttmt.mail.msg91.token-auth");
+    }
+
     /** Never include secrets in toString. */
     @Override
     public String toString() {
         return "Msg91Properties{baseUrl='" + baseUrl + "', domain='" + domain
                 + "', fromEmail='" + fromEmail + "', templateId='" + templateId
-                + "', templateOtpVariable='" + templateOtpVariable + "', authkey=***}";
+                + "', templateOtpVariable='" + templateOtpVariable + "', authkey=***, tokenAuth=***, widgetId=***}";
     }
 
     /** Fail clearly if MSG91 is selected but required settings are missing. */
