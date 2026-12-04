@@ -290,6 +290,34 @@ public class MobileOtpService {
         return new RateWindow(windowStartedAt, sendCount + 1);
     }
 
+    /**
+     * Read-only check (no MSG91 call, no state change): is this mobile currently verified?
+     * Reuses existing Mobile OTP verification state; does not alter OTP behavior.
+     */
+    public boolean isMobileVerified(String rawMobile) {
+        try {
+            String mobile = MobileNumberNormalizer.normalize(rawMobile);
+            return repository.findByMobile(mobile)
+                    .map(m -> m.getOtpStatus() == MobileOtpStatus.VERIFIED)
+                    .orElse(false);
+        } catch (BusinessException ex) {
+            return false;
+        }
+    }
+
+    /** Read-only: verification timestamp if verified. */
+    public java.time.Instant mobileVerifiedAt(String rawMobile) {
+        try {
+            String mobile = MobileNumberNormalizer.normalize(rawMobile);
+            return repository.findByMobile(mobile)
+                    .filter(m -> m.getOtpStatus() == MobileOtpStatus.VERIFIED)
+                    .map(com.rttmt.modules.onboarding.mobileotp.entity.MobileOtp::getVerifiedAt)
+                    .orElse(null);
+        } catch (BusinessException ex) {
+            return null;
+        }
+    }
+
     private static String safeKey(String ip) {
         return (ip == null || ip.isBlank()) ? "unknown" : ip;
     }

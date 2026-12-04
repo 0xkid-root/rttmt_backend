@@ -298,6 +298,31 @@ public class EmailOtpService {
 
     // -------------------------------------------------------------- helpers
 
+    /**
+     * Read-only check (no OTP call, no state change): is this email currently verified?
+     * Reuses existing Email OTP verification state; does not alter OTP behavior.
+     */
+    public boolean isEmailVerified(String rawEmail) {
+        if (rawEmail == null || rawEmail.isBlank()) {
+            return false;
+        }
+        String email = normalizeEmail(rawEmail);
+        return repository.findByEmail(email)
+                .map(o -> o.getOtpStatus() == EmailOtpStatus.VERIFIED)
+                .orElse(false);
+    }
+
+    /** Read-only: verification timestamp if verified. */
+    public java.time.Instant emailVerifiedAt(String rawEmail) {
+        if (rawEmail == null || rawEmail.isBlank()) {
+            return null;
+        }
+        return repository.findByEmail(normalizeEmail(rawEmail))
+                .filter(o -> o.getOtpStatus() == EmailOtpStatus.VERIFIED)
+                .map(com.rttmt.modules.onboarding.emailotp.entity.EmailOtp::getVerifiedAt)
+                .orElse(null);
+    }
+
     public static String normalizeEmail(String email) {
         return email.trim().toLowerCase(Locale.ROOT);
     }

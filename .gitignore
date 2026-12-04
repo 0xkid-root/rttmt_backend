@@ -46,3 +46,6 @@ logs/
 .env
 .env.local
 *.env
+
+# private uploaded documents
+storage/
