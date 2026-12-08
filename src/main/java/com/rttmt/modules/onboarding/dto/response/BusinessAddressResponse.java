@@ -18,9 +18,10 @@ public record BusinessAddressResponse(
         if (d == null) {
             return new BusinessAddressResponse(onboardingReference, null, null, false, completed);
         }
-        return new BusinessAddressResponse(onboardingReference,
-                AddressResponse.from(d.getRegisteredAddress()), AddressResponse.from(d.getOperatingAddress()),
-                d.isOperatingAddressSame(), completed);
+        AddressResponse registered = AddressResponse.from(d.getRegisteredAddress());
+        // `isOperatingAddressSame` checked -> operating treated as registered; return operating==registered (consistent)
+        AddressResponse operating = d.isOperatingAddressSame() ? registered : AddressResponse.from(d.getOperatingAddress());
+        return new BusinessAddressResponse(onboardingReference, registered, operating, d.isOperatingAddressSame(), completed);
     }
 
     public record AddressResponse(

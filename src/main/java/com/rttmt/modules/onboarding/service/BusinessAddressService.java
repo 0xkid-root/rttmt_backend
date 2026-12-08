@@ -51,10 +51,24 @@ public class BusinessAddressService {
                     "Application is not editable in its current status.", HttpStatus.CONFLICT);
         }
 
+        boolean operatingAddressSame = request.isOperatingAddressSame();
         Address registered = toAddress(request.registeredAddress());
+
+        MerchantOnboardingDetails details = detailsRepository.findByOnboarding_Id(app.getId())
+                .orElseGet(() -> newDetails(app));
+
+        // capture BEFORE updating flag; preserve previously saved separate operating when checking "same"
+        boolean wasOperatingSame = details.isOperatingAddressSame();
+        Address previousOperating = details.getOperatingAddress();
+
         Address operating;
-        if (request.isOperatingAddressSame()) {
-            operating = copy(registered);                 // identical when same; no contradictory values
+        if (operatingAddressSame) {
+            if (!wasOperatingSame && previousOperating != null) {
+                operating = copy(previousOperating);   // preserve hidden separate operating; don't destroy saved data
+            } else {
+                operating = copy(registered);         // identical when same; no contradictory values
+            }
+            // RESPONSE output for `isOperatingAddressSame` returns operating==registered; DB keeps preserved hidden separate
         } else {
             if (request.operatingAddress() == null) {
                 throw new BusinessException("OPERATING_ADDRESS_REQUIRED",
@@ -63,12 +77,9 @@ public class BusinessAddressService {
             operating = toAddress(request.operatingAddress());
         }
 
-        MerchantOnboardingDetails details = detailsRepository.findByOnboarding_Id(app.getId())
-                .orElseGet(() -> newDetails(app));
-
         details.setRegisteredAddress(registered);
         details.setOperatingAddress(operating);
-        details.setOperatingAddressSame(request.isOperatingAddressSame());
+        details.setOperatingAddressSame(operatingAddressSame);
         detailsRepository.save(details);
         app.setDetails(details);
 

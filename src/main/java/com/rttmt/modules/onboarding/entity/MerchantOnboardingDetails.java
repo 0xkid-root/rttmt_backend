@@ -100,6 +100,120 @@ public class MerchantOnboardingDetails extends AuditableEntity {
     @Column(name = "registry_verified_at")
     private java.time.Instant registryVerifiedAt;
 
+    // ---- CrimeScan CIN Verification provider-returned data (additive; NOT duplicates; NOT merchant-submitted) ----
+    // verify_id: provider verification reference (CrimeScan). registry_provider = provider name.
+    @Column(name = "registry_verification_reference", length = 100)
+    private String registryVerificationReference;
+
+    // registration number returned by provider; distinct from cin_number
+    @Column(name = "company_registration_number", length = 50)
+    private String companyRegistrationNumber;
+
+    @Column(name = "company_category", length = 100)
+    private String companyCategory;
+
+    @Column(name = "class_of_company", length = 50)
+    private String classOfCompany;
+
+    @Column(name = "company_sub_category", length = 100)
+    private String companySubCategory;
+
+    // provider-returned company email (email_id); NOT merchant grievance email; NOT contact-verified
+    @Column(name = "company_email", length = 254)
+    private String companyEmail;
+
+    @Column(name = "last_balance_sheet_date")
+    private java.time.LocalDate lastBalanceSheetDate;
+
+    @Column(name = "last_agm_date")
+    private java.time.LocalDate lastAgmDate;
+
+    // raw provider strings (may include symbols/commas); no numeric conversion; no invented values
+    @Column(name = "authorised_capital", length = 50)
+    private String authorisedCapital;
+
+    @Column(name = "paid_up_capital", length = 50)
+    private String paidUpCapital;
+
+    @Column(name = "industry", length = 255)
+    private String industry;
+
+    // provider-returned entity type (e.g. COMPANY); distinct from merchant-submitted entity_type
+    @Column(name = "provider_entity_type", length = 50)
+    private String providerEntityType;
+
+    // raw CrimeScan CIN `registered_address`; provider-original; SEPARATE from merchant-editable Step-4 `reg_*`; NOT truncated; NOT touched by Step-4; NOT GSTIN
+    @Column(name = "provider_registered_address", columnDefinition = "TEXT")
+    private String providerRegisteredAddress;
+
+    // ---- CrimeScan GSTIN Verification (additive; SEPARATE from CIN; NOT duplicate; NOT merchant `gstin`; NOT PAN; NOT address) ----
+    @Enumerated(EnumType.STRING)
+    @Column(name = "gstin_verification_status", length = 30)
+    private com.rttmt.modules.onboarding.enums.RegistryVerificationStatus gstinVerificationStatus; // verification outcome; NOT gst_status
+
+    @Column(name = "gstin_verified_gstin", length = 15)
+    private String gstinVerifiedGstin;              // provider-returned verified GSTIN; NOT overwriting merchant `gstin`
+
+    @Column(name = "gstin_verification_reference", length = 100)
+    private String gstinVerificationReference;      // CrimeScan verify_id; nullable; not a credential
+
+    @Column(name = "gstin_verified_at")
+    private java.time.Instant gstinVerifiedAt;      // timestamp of last SUCCESSFUL verification; not advanced on failure
+
+    @Column(name = "gstin_status", length = 50)
+    private String gstinStatus;                     // provider GST status raw (Active/Cancelled/...); NOT converted
+
+    @Column(name = "gstin_legal_name", length = 255)
+    private String gstinLegalName;                  // provider legal_name; NOT overwriting CIN-verified `legal_entity_name`
+
+    @Column(name = "gstin_trade_name", length = 255)
+    private String gstinTradeName;                  // provider trade_name; NOT overwriting `legal_entity_name`
+
+    @Column(name = "gstin_registration_date")
+    private java.time.LocalDate gstinRegistrationDate; // registration_date dd/MM/yyyy -> null if missing/invalid
+
+    @Column(name = "gstin_constitution_of_business", length = 150)
+    private String gstinConstitutionOfBusiness;     // constitution_of_business
+
+    @Column(name = "gstin_nature_of_business_constitution", length = 50)
+    private String gstinNatureOfBusinessConstitution; // nature_of_business_constitution
+
+    @Column(name = "gstin_taxpayer_type", length = 50)
+    private String gstinTaxpayerType;                // taxpayer_type
+
+    @Column(name = "gstin_cancellation_date")
+    private java.time.LocalDate gstinCancellationDate; // cancellation_date dd/MM/yyyy; null if missing/blank/invalid
+
+    @Column(name = "gstin_business_activities", columnDefinition = "TEXT")
+    private String gstinBusinessActivities;         // nature_of_business_activities comma-joined; empty -> null; NOT invented
+
+    @Column(name = "gstin_state_jurisdiction", length = 255)
+    private String gstinStateJurisdiction;          // state_jurisdiction
+
+    @Column(name = "gstin_central_jurisdiction", length = 255)
+    private String gstinCentralJurisdiction;        // central_jurisdiction
+
+    @Column(name = "gstin_aadhaar_verification_flag", length = 50)
+    private String gstinAadhaarVerificationFlag;    // aadhaar_verification_flag raw; null if missing
+
+    @Column(name = "gstin_aadhaar_verification_date")
+    private java.time.LocalDate gstinAadhaarVerificationDate; // aadhaar_verification_date dd/MM/yyyy; null
+
+    @Column(name = "gstin_ekyc_verification_flag", length = 50)
+    private String gstinEkycVerificationFlag;       // ekyc_verification_flag raw; null if missing
+
+    @Column(name = "gstin_field_visit_conducted", length = 50)
+    private String gstinFieldVisitConducted;        // field_visit_conducted raw; null if missing
+
+    @Column(name = "gstin_e_invoice_status", length = 50)
+    private String gstinEInvoiceStatus;             // e_invoice_status raw; null if missing
+
+    @Column(name = "gstin_composition_registration", length = 50)
+    private String gstinCompositionRegistration;    // composition_registration raw; null if missing
+
+    @Column(name = "gstin_hsn_sac_details", columnDefinition = "TEXT")
+    private String gstinHsnSacDetails;              // hsn_details goods+service as JSON; one column; no new table; empty arrays; NOT invented
+
     // ---- Step 4 Business Address (embedded value objects; no separate table; no JSON) ----
 
     @jakarta.persistence.Embedded

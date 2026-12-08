@@ -122,8 +122,13 @@ public class CompanyDetailsService {
             detailsRepository.save(details);
             persistDirectors(app, result.directors());
         } else {
-            // mark status; don't invent records; don't delete existing valid director data
-            details.setRegistryVerificationStatus(RegistryVerificationStatus.UNAVAILABLE);
+            // mark truthful status; don't invent records; don't delete existing valid director data;
+            // NOT VERIFIED; failed/uncertain attempt never marked verified; merchant data untouched
+            details.setRegistryVerificationStatus(failureStatus(result.status()));
+            // a failed re-verification attempt has NO current provider verify_id; clear stale success reference.
+            // registry_verified_at is NOT advanced on failure (records time of last SUCCESSFUL verification);
+            // history retained via @AuditableEntity(@Version, updated_at); status=FAILED reflects latest attempt.
+            details.setRegistryVerificationReference(null);
             detailsRepository.save(details);
         }
 
@@ -143,13 +148,27 @@ public class CompanyDetailsService {
         MerchantOnboardingDetails details = detailsRepository.findByOnboarding_Id(app.getId())
                 .orElseGet(() -> newDetails(app));
 
+        // capture PREVIOUS saved (normalized) identifiers BEFORE overwriting, to detect actual change
+        String previousCin = normalizeCin(details.getCinNumber());
+        String previousGstin = normalizeGstin(details.getGstin());
+
         details.setEntityType(request.entityType());
-        details.setCinNumber(CinValidator.normalizeCin(request.cinNumber()));
+        String newCin = CinValidator.normalizeCin(request.cinNumber());
+        details.setCinNumber(newCin);
         details.setLegalEntityName(request.legalEntityName().trim());
         details.setIncorporationDate(request.incorporationDate());
-        // company PAN encrypted at rest; never plaintext; never returned
+        // company PAN encrypted at rest; never plaintext; never returned; PAN NOT touched by verification-staleness reset
         details.setCompanyPanEncrypted(panEncryptionService.encrypt(request.companyPan().trim().toUpperCase()));
-        details.setGstin(request.gstin() == null || request.gstin().isBlank() ? null : request.gstin().trim().toUpperCase());
+        String newGstin = normalizeGstin(request.gstin());
+        details.setGstin(newGstin);
+
+        // ---- verification-staleness reset: ONLY when the relevant identifier actually changed ----
+        boolean cinChanged = !java.util.Objects.equals(previousCin, newCin);
+        boolean gstinChanged = !java.util.Objects.equals(previousGstin, newGstin);
+        if (cinChanged) resetCinVerification(details);    // independent; GSTIN not touched when only CIN changes
+        if (gstinChanged) resetGstinVerification(details); // independent; CIN not touched when only GSTIN changes
+        // unchanged identifier -> preserve existing verification result; no CrimeScan call; no merchant data reset
+
         if (details.getRegistryVerificationStatus() == null) {
             details.setRegistryVerificationStatus(RegistryVerificationStatus.NOT_STARTED);
         }
@@ -221,19 +240,173 @@ public class CompanyDetailsService {
 
     private void applyProvider(MerchantOnboardingDetails details, BusinessEntityType entityType, String cin,
                                CompanyVerificationResult result) {
-        details.setEntityType(entityType);
-        details.setCinNumber(cin);
+        details.setEntityType(entityType);          // merchant-submitted type preserved; NOT overwritten by provider
+        details.setCinNumber(cin);                  // normalized; provider CIN match already validated
         if (result.legalEntityName() != null && !result.legalEntityName().isBlank()) {
-            details.setLegalEntityName(result.legalEntityName());
+            details.setLegalEntityName(result.legalEntityName());   // provider legal name; preserve merchant if absent
         }
         if (result.incorporationDate() != null) {
-            details.setIncorporationDate(result.incorporationDate());
+            details.setIncorporationDate(result.incorporationDate()); // provider date; preserve merchant if absent
         }
         details.setRegistryVerificationStatus(result.isSimulated()
                 ? RegistryVerificationStatus.SIMULATED : RegistryVerificationStatus.VERIFIED);
-        details.setCompanyStatus(result.companyStatus());
+        // operational company status (e.g. Active) is SEPARATE from verification outcome; never implies VERIFIED
+        if (result.companyStatus() != null) {
+            details.setCompanyStatus(result.companyStatus());
+        }
         details.setRegistryProvider(result.provider());
         details.setRegistryVerifiedAt(Instant.now());
+        // provider verification reference (e.g. CrimeScan verify_id); not a credential; not provider name
+        details.setRegistryVerificationReference(result.verificationReference());
+
+        // ---- CrimeScan provider-returned data mapped onto existing/additive fields; null-safe; merchant data preserved ----
+        CompanyVerificationResult.ProviderCompanyData p = result.providerCompanyData();
+        if (p != null) {
+            // provider CIN already validated to match submitted; store provider-returned canonical form if present
+            if (p.cin() != null && !p.cin().isBlank()) {
+                details.setCinNumber(p.cin().trim().toUpperCase(java.util.Locale.ROOT));
+            }
+            if (p.companyName() != null && !p.companyName().isBlank()) {
+                details.setLegalEntityName(p.companyName().trim());
+            }
+            if (p.incorporationDate() != null) {
+                details.setIncorporationDate(p.incorporationDate());
+            }
+            if (p.companyStatus() != null) {
+                details.setCompanyStatus(p.companyStatus());
+            }
+            setIfPresent(p.registrationNumber(), details::setCompanyRegistrationNumber);
+            setIfPresent(p.companyCategory(), details::setCompanyCategory);
+            setIfPresent(p.classOfCompany(), details::setClassOfCompany);
+            setIfPresent(p.companySubCategory(), details::setCompanySubCategory);
+            setIfPresent(p.companyEmail(), details::setCompanyEmail);
+            setIfPresent(p.authorisedCapital(), details::setAuthorisedCapital);
+            setIfPresent(p.paidUpCapital(), details::setPaidUpCapital);
+            setIfPresent(p.industry(), details::setIndustry);
+            setIfPresent(p.entityType(), details::setProviderEntityType);   // provider entity_type; merchant entity_type untouched
+            if (p.lastBalanceSheetDate() != null) {
+                details.setLastBalanceSheetDate(p.lastBalanceSheetDate());
+            }
+            if (p.lastAgmDate() != null) {
+                details.setLastAgmDate(p.lastAgmDate());
+            }
+            // registered address: provider raw string -> existing reg_address_line; ONLY if merchant hasn't supplied Step-4 address
+            applyProviderRegisteredAddress(details, p.registeredAddress());
+        }
+    }
+
+    /** Only set provider value when non-blank; preserve existing/merchant value otherwise. */
+    private static void setIfPresent(String value, java.util.function.Consumer<String> setter) {
+        if (value != null && !value.isBlank()) {
+            setter.accept(value.trim());
+        }
+    }
+
+    /**
+     * Provider registered_address (single raw string):
+     * <ul>
+     *   <li>raw FULL provider original retained in separate `provider_registered_address` (no truncation;
+     *       provider source distinct from merchant Step-4 `reg_*`; not overwritten by Step-4 / GSTIN;
+     *       not force-parsed into city/state/PIN).</li>
+     *   <li>Step-4 `registeredAddress.addressLine` prefilled ONLY if merchant `reg_address_line` blank
+     *       AND provider value fits VARCHAR(255); no partial truncated string; no invention; no Step-4 overwrite;
+     *       no silent data loss into `reg_address_line` (full original retained in `provider_registered_address`;
+     *       merchant can complete/edit Step-4).</li>
+     * </ul>
+     */
+    private static void applyProviderRegisteredAddress(MerchantOnboardingDetails details, String providerAddress) {
+        if (providerAddress == null || providerAddress.isBlank()) return;
+        String line = providerAddress.trim();
+        if (line.isEmpty()) return;
+        // ORIGINAL provider address retained separately + full + unaltered; Step-4 `reg_*` separate + merchant-priority
+        details.setProviderRegisteredAddress(line);   // never cleared/truncated/overwritten by Step-4; GSTIN can't touch
+        // prefill Step-4 registered addressLine ONLY if merchant hasn't supplied it AND provider value fits VARCHAR(255)
+        com.rttmt.modules.onboarding.entity.Address addr = details.getRegisteredAddress();
+        boolean merchantHasAddress = addr != null && !isBlank(addr.getAddressLine());
+        if (merchantHasAddress) return; // preserve merchant-submitted address; never overwrite
+        if (line.length() > 255) return; // don't silently truncate; don't write partial; no silent data loss
+        if (addr == null) addr = new com.rttmt.modules.onboarding.entity.Address();
+        addr.setAddressLine(line);
+        details.setRegisteredAddress(addr);
+    }
+
+    private static boolean isBlank(String s) {
+        return s == null || s.isBlank();
+    }
+
+    // ---------------- verification-staleness reset (identifier changed) ----------------
+
+    private static String normalizeCin(String value) {
+        return CinValidator.normalizeCin(value);   // trim + uppercase; null-safe
+    }
+
+    private static String normalizeGstin(String value) {
+        if (value == null || value.isBlank()) return null;   // value-to-null / null-to-value safe
+        return value.trim().toUpperCase(java.util.Locale.ROOT);
+    }
+
+    /** CIN changed: clear stale CIN verification; leave GSTIN + merchant + PAN + address + incorporation + entity untouched. */
+    private static void resetCinVerification(MerchantOnboardingDetails d) {
+        d.setRegistryVerificationStatus(RegistryVerificationStatus.NOT_STARTED);
+        d.setRegistryVerificationReference(null);   // clear stale verify_id
+        d.setRegistryVerifiedAt(null);             // clear verification timestamp
+        d.setRegistryProvider(null);
+        d.setCompanyStatus(null);                  // provider-returned GST... CIN operational status; not merchant-entered
+        // stale CIN provider verification metadata no longer valid for new CIN
+        d.setCompanyRegistrationNumber(null);
+        d.setCompanyCategory(null);
+        d.setClassOfCompany(null);
+        d.setCompanySubCategory(null);
+        d.setCompanyEmail(null);
+        d.setLastBalanceSheetDate(null);
+        d.setLastAgmDate(null);
+        d.setAuthorisedCapital(null);
+        d.setPaidUpCapital(null);
+        d.setIndustry(null);
+        d.setProviderEntityType(null);
+        d.setProviderRegisteredAddress(null);   // stale provider-original address no longer valid for new CIN
+        // `legal_entity_name`, `incorporation_date`, `entity_type`, `cin_number`, `gstin`, PAN, address untouched here
+        // `reg_*` registered address + Step-4 address NOT modified; no GSTIN field touched
+    }
+
+    /** GSTIN changed: clear stale GST verification; leave CIN verification + merchant + PAN + address + incorporation + entity untouched. */
+    private static void resetGstinVerification(MerchantOnboardingDetails d) {
+        d.setGstinVerificationStatus(RegistryVerificationStatus.NOT_STARTED);
+        d.setGstinVerificationReference(null);      // clear stale verify_id
+        d.setGstinVerifiedAt(null);                // clear verification timestamp
+        d.setGstinVerifiedGstin(null);             // clear verified GSTIN (old value)
+        // stale GST provider metadata belonging to previous GSTIN
+        d.setGstinStatus(null);
+        d.setGstinLegalName(null);
+        d.setGstinTradeName(null);
+        d.setGstinRegistrationDate(null);
+        d.setGstinConstitutionOfBusiness(null);
+        d.setGstinNatureOfBusinessConstitution(null);
+        d.setGstinTaxpayerType(null);
+        d.setGstinCancellationDate(null);
+        d.setGstinBusinessActivities(null);
+        d.setGstinStateJurisdiction(null);
+        d.setGstinCentralJurisdiction(null);
+        d.setGstinAadhaarVerificationFlag(null);
+        d.setGstinAadhaarVerificationDate(null);
+        d.setGstinEkycVerificationFlag(null);
+        d.setGstinFieldVisitConducted(null);
+        d.setGstinEInvoiceStatus(null);
+        d.setGstinCompositionRegistration(null);
+        d.setGstinHsnSacDetails(null);
+        // `gstin`, `cinNumber`, `registry_*`, PAN, address, merchant `legal_entity_name`, `entity_type`, incorporation NOT touched
+    }
+
+    /** Truthful existing registry status on provider failure; never VERIFIED. */
+    private static RegistryVerificationStatus failureStatus(String providerStatus) {
+        if (providerStatus == null) return RegistryVerificationStatus.UNAVAILABLE;
+        return switch (providerStatus.toUpperCase(java.util.Locale.ROOT)) {
+            case "FAILED" -> RegistryVerificationStatus.FAILED;
+            case "PENDING" -> RegistryVerificationStatus.PENDING;
+            case "SIMULATED" -> RegistryVerificationStatus.SIMULATED;   // simulated is NOT verified
+            case "NOT_STARTED" -> RegistryVerificationStatus.NOT_STARTED;
+            default -> RegistryVerificationStatus.UNAVAILABLE;          // incl. UNAVAILABLE
+        };
     }
 
     /**
@@ -245,10 +418,14 @@ public class CompanyDetailsService {
     private void persistDirectors(MerchantOnboarding app, List<CompanyVerificationResult.DirectorInfo> directors) {
         List<CompanyVerificationResult.DirectorInfo> infos = directors == null ? List.of() : directors;
 
-        // existing keyed; includes NULL-DIN keyed by normalized name (MySQL UNIQUE doesn't block duplicate NULLs)
-        java.util.Map<String, MerchantOnboardingDirector> byKey = new java.util.HashMap<>();
+        // existing indexed TWO ways; includes NULL-DIN (MySQL UNIQUE doesn't block duplicate NULLs)
+        java.util.Map<String, MerchantOnboardingDirector> byDin = new java.util.HashMap<>();
+        java.util.Map<String, MerchantOnboardingDirector> byName = new java.util.HashMap<>();
         for (MerchantOnboardingDirector existing : directorRepository.findByOnboarding_Id(app.getId())) {
-            byKey.put(directorKey(existing.getDinNumber(), existing.getFullName()), existing);
+            String existingDin = normalizeDin(existing.getDinNumber());
+            if (existingDin != null) byDin.put(dinKey(existingDin), existing);
+            String existingName = nameKey(existing.getFullName());
+            if (existingName != null) byName.putIfAbsent(existingName, existing); // first wins; no dup
         }
 
         java.util.Set<String> seen = new java.util.HashSet<>();
@@ -256,36 +433,74 @@ public class CompanyDetailsService {
             if (info == null || info.fullName() == null || info.fullName().isBlank()) {
                 continue;
             }
-            String din = info.dinNumber() == null || info.dinNumber().isBlank() ? null : info.dinNumber().trim();
+            String din = normalizeDin(info.dinNumber());            // trim; blank->null; over-long->null; NOT invented
             String fullName = info.fullName().trim();
-            String key = directorKey(din, fullName);
-            if (!seen.add(key)) {
-                continue; // dedupe within provider list (incl. duplicate NULL-DIN same name)
+            String keyDin = din != null ? dinKey(din) : null;
+            String keyName = nameKey(fullName);
+            // dedupe within provider payload by BOTH keys; duplicate DIN / duplicate null-DIN name prevented
+            if ((keyDin != null && seen.contains(keyDin)) || seen.contains(keyName)) {
+                continue;
+            }
+
+            // ---- matching: DIN first when available; safe name fallback; never match conflicting DINs ----
+            MerchantOnboardingDirector match = null;
+            if (keyDin != null) match = byDin.get(keyDin);
+            if (match == null) {
+                MerchantOnboardingDirector nameMatch = byName.get(keyName);
+                if (nameMatch != null) {
+                    String existingDin = normalizeDin(nameMatch.getDinNumber());
+                    boolean conflictingDin = din != null && existingDin != null && !existingDin.equalsIgnoreCase(din);
+                    if (!conflictingDin) match = nameMatch; // provider-null-DIN or existing-null-DIN; same person
+                }
             }
 
             MerchantOnboardingDirector d;
-            if (byKey.containsKey(key)) {
-                d = byKey.get(key);                 // reconcile existing; no delete/recreate; no duplicate NULL-DIN
+            if (match != null) {
+                d = match;                                  // reconcile existing; no delete/recreate; no duplicate
+                // existing DIN preserved; provider DIN only fills a missing/blank existing DIN (never cleared to null)
+                if (din != null && normalizeDin(d.getDinNumber()) == null) {
+                    d.setDinNumber(din);
+                }
             } else {
                 d = new MerchantOnboardingDirector();
                 d.setOnboarding(app);
-                d.setDinNumber(din);
+                d.setDinNumber(din);                        // null stays null; NOT false/"No"
             }
             d.setFullName(fullName);
             d.setDesignation(info.designation());
             d.setAppointmentDate(info.appointmentDate());
             d.setDirectorStatus(info.directorStatus());
+            // provider raw values; null if missing; NEVER converted to false/"No"; missing not invented
+            d.setDisqualified1642(info.disqualified1642());
+            d.setDinDeactivated(info.dinDeactivated());
             d.setSource(info.source() != null ? info.source() : companyVerificationProvider.providerName());
             d.setRetrievedAt(Instant.now());
-            directorRepository.save(d);             // @Version + UNIQUE(onboarding_id,din_number)
+            directorRepository.save(d);                     // @Version + UNIQUE(onboarding_id,din_number)
+
+            // mark processed (both keys) to prevent duplicates in this payload
+            if (keyDin != null) seen.add(keyDin);
+            seen.add(keyName);
+            // reflect just-processed record for subsequent provider entries in same payload
+            if (keyDin != null) byDin.putIfAbsent(keyDin, d);
+            byName.putIfAbsent(keyName, d);
         }
     }
 
-    /** Reconciliation key: DIN when present, else normalized name (prevents duplicate NULL-DIN records). */
-    private static String directorKey(String din, String fullName) {
-        if (din != null && !din.isBlank()) {
-            return "din:" + din.trim().toUpperCase(java.util.Locale.ROOT);
-        }
+    /** DIN trim; blank->null; over-long->null (din_number VARCHAR(8)); NOT invented; NOT converted to false/"No". */
+    private static String normalizeDin(String din) {
+        if (din == null) return null;
+        String t = din.trim();
+        if (t.isEmpty()) return null;
+        if (t.length() > 8) return null;
+        return t;
+    }
+
+    private static String dinKey(String din) {
+        return "din:" + din.trim().toUpperCase(java.util.Locale.ROOT);
+    }
+
+    private static String nameKey(String fullName) {
+        if (fullName == null || fullName.isBlank()) return null;
         return "name:" + fullName.trim().toLowerCase(java.util.Locale.ROOT);
     }
 

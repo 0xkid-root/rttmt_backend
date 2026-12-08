@@ -60,4 +60,12 @@ public class MerchantOnboardingDirector extends AuditableEntity {
 
     @Column(name = "retrieved_at")
     private Instant retrievedAt;
+
+    // provider-returned disqualification (e.g. CrimeScan disqualified_164_2); raw; null if missing; NOT defaulted to false/"No"
+    @Column(name = "disqualified_164_2", length = 50)
+    private String disqualified1642;
+
+    // provider-returned DIN deactivation (e.g. CrimeScan din_deactivated); raw; null if missing; NOT defaulted to false/"No"
+    @Column(name = "din_deactivated", length = 50)
+    private String dinDeactivated;
 }
