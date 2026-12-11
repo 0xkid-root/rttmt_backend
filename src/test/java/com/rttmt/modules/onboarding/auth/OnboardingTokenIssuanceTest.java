@@ -10,6 +10,7 @@ import com.rttmt.modules.onboarding.identity.entity.MerchantAccount;
 import com.rttmt.modules.onboarding.identity.enums.MerchantAccountStatus;
 import com.rttmt.modules.onboarding.identity.repository.MerchantAccountRepository;
 import com.rttmt.modules.onboarding.mobileotp.service.MobileOtpService;
+import com.rttmt.modules.onboarding.repository.MerchantOnboardingRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -50,6 +51,7 @@ class OnboardingTokenIssuanceTest {
     @Autowired private VerificationSessionRepository sessionRepository;
     @Autowired private VerificationGrantService grantService;
     @Autowired private VerificationSessionService sessionService;
+    @Autowired private MerchantOnboardingRepository onboardingRepository;
 
     @MockitoBean private EmailOtpService emailOtpService;
     @MockitoBean private MobileOtpService mobileOtpService;
@@ -60,6 +62,9 @@ class OnboardingTokenIssuanceTest {
     void setUp() {
         grantRepository.deleteAll();
         sessionRepository.deleteAll();
+        // Onboarding rows hold an FK to merchant_account; remove them first so a
+        // shared test database left over from another run cannot block cleanup.
+        onboardingRepository.deleteAll();
         accountRepository.deleteAll();
         reset(emailOtpService, mobileOtpService);
         now = Instant.now();
@@ -357,6 +362,56 @@ class OnboardingTokenIssuanceTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{}"))
                 .andExpect(status().isBadRequest());
+
+        assertThat(accountRepository.count()).isZero();
+    }
+
+    @Test
+    @DisplayName("Token issuance is rejected for an expired verification session")
+    void expiredSessionIsRejected() throws Exception {
+        String session = sessionService.create().token();
+        String emailGrant = grantService.issue(
+                VerificationChannel.EMAIL, EMAIL, Instant.now(), session);
+        String mobileGrant = grantService.issue(
+                VerificationChannel.MOBILE, MOBILE, Instant.now(), session);
+
+        var stored = sessionService.requireActive(session);
+        stored.setExpiresAt(Instant.now().minusSeconds(1));
+        sessionRepository.saveAndFlush(stored);
+
+        mvc.perform(post(TOKEN_URL)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(EMAIL, MOBILE, session, emailGrant, mobileGrant)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("VERIFICATION_SESSION_EXPIRED"));
+
+        assertThat(accountRepository.count()).isZero();
+        assertThat(grantRepository.findAll())
+                .allSatisfy(g -> assertThat(g.getConsumedAt()).isNull());
+    }
+
+    @Test
+    @DisplayName("Token issuance is rejected for an expired verification grant")
+    void expiredGrantIsRejected() throws Exception {
+        String session = sessionService.create().token();
+        String emailGrant = grantService.issue(
+                VerificationChannel.EMAIL, EMAIL, Instant.now(), session);
+        String mobileGrant = grantService.issue(
+                VerificationChannel.MOBILE, MOBILE, Instant.now(), session);
+
+        var storedEmailGrant = grantRepository.findAll().stream()
+                .filter(g -> g.getChannel() == VerificationChannel.EMAIL
+                        && g.getContact().equals(EMAIL))
+                .findFirst()
+                .orElseThrow();
+        storedEmailGrant.setExpiresAt(Instant.now().minusSeconds(1));
+        grantRepository.saveAndFlush(storedEmailGrant);
+
+        mvc.perform(post(TOKEN_URL)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(EMAIL, MOBILE, session, emailGrant, mobileGrant)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("VERIFICATION_GRANT_EXPIRED"));
 
         assertThat(accountRepository.count()).isZero();
     }

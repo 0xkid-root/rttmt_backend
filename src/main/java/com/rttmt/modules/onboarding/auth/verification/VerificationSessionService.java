@@ -19,9 +19,11 @@ import java.util.Base64;
  * Creates and validates server-issued onboarding verification sessions.
  *
  * <p>A session is the server-side grouping that proves the email and mobile
- * verifications were performed by the same client registration flow. OTP verify
- * endpoints require an active session token and record its ID on the issued grant;
- * onboarding token issuance requires both grants to reference the same session.
+ * verifications were performed by the same client registration flow. The first
+ * OTP-send request creates a session automatically and returns its opaque token;
+ * OTP verify endpoints require an active session token and record its ID on the
+ * issued grant; onboarding token issuance requires both grants to reference the
+ * same session.
  *
  * <p>Session tokens are opaque (32 random bytes), returned to the client once,
  * stored only as SHA-256 hashes, and expire independently of individual grants.
@@ -72,6 +74,22 @@ public class VerificationSessionService {
         });
 
         return new IssuedSession(rawToken, expiresAt, Duration.between(now, expiresAt).toSeconds());
+    }
+
+    /**
+     * Resolve a still-active session and return the client-facing view of it.
+     *
+     * <p>Used by the OTP-send endpoints when the caller already holds a session
+     * (for example the second contact verification, or a resend). The supplied
+     * token is validated before any OTP is delivered.
+     *
+     * @throws BusinessException when the token is missing, unknown or expired
+     */
+    public IssuedSession requireActiveIssued(String rawToken) {
+        VerificationSession session = requireActive(rawToken);
+        Instant now = clock.instant();
+        long expiresInSeconds = Math.max(0L, Duration.between(now, session.getExpiresAt()).toSeconds());
+        return new IssuedSession(rawToken.trim(), session.getExpiresAt(), expiresInSeconds);
     }
 
     /**

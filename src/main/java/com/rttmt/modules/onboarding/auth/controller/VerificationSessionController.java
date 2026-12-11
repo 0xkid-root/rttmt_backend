@@ -17,6 +17,11 @@ import org.springframework.web.bind.annotation.RestController;
  *
  * <p>{@code POST /api/v1/auth/onboarding/verification-session}
  *
+ * <p><b>Optional / legacy:</b> the Account Verification frontend no longer needs
+ * to call this endpoint. The first email or mobile OTP send creates the session
+ * automatically and returns its opaque token. This endpoint is kept for backward
+ * compatibility only.
+ *
  * <p>Mounted under the existing {@code /api/v1/auth/onboarding/**} public area.
  * The raw session token is returned exactly once.
  */

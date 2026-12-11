@@ -13,6 +13,14 @@ import org.springframework.boot.test.context.SpringBootTest;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -197,5 +205,52 @@ class VerificationGrantServiceTest {
                 .isInstanceOf(BusinessException.class)
                 .satisfies(ex -> assertThat(((BusinessException) ex).getErrorCode())
                         .isEqualTo(VerificationGrantService.VERIFICATION_GRANT_INVALID));
+    }
+
+    @Test
+    @DisplayName("Concurrent consumption of the same grant pair succeeds exactly once")
+    void concurrentConsumeExactlyOneWinner() throws Exception {
+        String session = newSession();
+        String emailGrant = service.issue(VerificationChannel.EMAIL, EMAIL, Instant.now(), session);
+        String mobileGrant = service.issue(VerificationChannel.MOBILE, MOBILE, Instant.now(), session);
+
+        var emailProof = service.validate(emailGrant, VerificationChannel.EMAIL, EMAIL);
+        var mobileProof = service.validate(mobileGrant, VerificationChannel.MOBILE, MOBILE);
+        Long sessionId = emailProof.verificationSessionId();
+
+        int threads = 6;
+        AtomicInteger successes = new AtomicInteger();
+        AtomicInteger failures = new AtomicInteger();
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<?>> futures = new ArrayList<>();
+        try {
+            for (int i = 0; i < threads; i++) {
+                futures.add(pool.submit(() -> {
+                    start.await();
+                    try {
+                        service.consume(emailProof, mobileProof, sessionId);
+                        successes.incrementAndGet();
+                    } catch (BusinessException ex) {
+                        assertThat(ex.getErrorCode())
+                                .isEqualTo(VerificationGrantService.VERIFICATION_GRANT_ALREADY_USED);
+                        failures.incrementAndGet();
+                    }
+                    return null;
+                }));
+            }
+            start.countDown();
+            for (Future<?> future : futures) {
+                future.get(30, TimeUnit.SECONDS);
+            }
+        } finally {
+            pool.shutdownNow();
+            pool.awaitTermination(10, TimeUnit.SECONDS);
+        }
+
+        assertThat(successes.get()).isEqualTo(1);
+        assertThat(failures.get()).isEqualTo(threads - 1);
+        assertThat(repository.findAll())
+                .allSatisfy(grant -> assertThat(grant.getConsumedAt()).isNotNull());
     }
 }

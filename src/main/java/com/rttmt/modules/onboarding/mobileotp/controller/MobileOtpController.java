@@ -2,6 +2,8 @@ package com.rttmt.modules.onboarding.mobileotp.controller;
 
 import com.rttmt.modules.onboarding.auth.verification.VerificationChannel;
 import com.rttmt.modules.onboarding.auth.verification.VerificationGrantService;
+import com.rttmt.modules.onboarding.auth.verification.VerificationSessionService;
+import com.rttmt.modules.onboarding.auth.verification.VerificationSessionService.IssuedSession;
 import com.rttmt.modules.onboarding.mobileotp.dto.request.SendMobileOtpRequest;
 import com.rttmt.modules.onboarding.mobileotp.dto.request.VerifyMobileOtpRequest;
 import com.rttmt.modules.onboarding.mobileotp.dto.response.MobileOtpSentResponse;
@@ -26,6 +28,13 @@ import org.springframework.web.bind.annotation.RestController;
  *   <li>{@code POST /api/v1/auth/onboarding/mobile-otp/send}</li>
  *   <li>{@code POST /api/v1/auth/onboarding/mobile-otp/verify}</li>
  * </ul>
+ *
+ * <p><b>Session flow:</b> if the optional {@code verificationSession} is absent
+ * and mobile is the first contact the merchant verifies, a session is created
+ * automatically and returned in the send response (mobile-first is supported).
+ * When email was verified first, the client supplies the session it already
+ * holds and the existing session is reused. A separate empty-session call is
+ * therefore not required.
  */
 @RestController
 @RequestMapping("/api/v1/auth/onboarding/mobile-otp")
@@ -33,22 +42,41 @@ public class MobileOtpController {
 
     private final MobileOtpService mobileOtpService;
     private final VerificationGrantService verificationGrantService;
+    private final VerificationSessionService verificationSessionService;
 
     public MobileOtpController(MobileOtpService mobileOtpService,
-                               VerificationGrantService verificationGrantService) {
+                               VerificationGrantService verificationGrantService,
+                               VerificationSessionService verificationSessionService) {
         this.mobileOtpService = mobileOtpService;
         this.verificationGrantService = verificationGrantService;
+        this.verificationSessionService = verificationSessionService;
     }
 
     @PostMapping("/send")
     public ResponseEntity<ApiResponse<MobileOtpSentResponse>> sendOtp(
             @Valid @RequestBody SendMobileOtpRequest request,
             HttpServletRequest httpRequest) {
+        // Validate a caller-supplied session BEFORE delivering an OTP. When no
+        // session is supplied this is the first send: create it only after the
+        // send succeeds so rate-limited/rejected sends do not leave orphan sessions.
+        IssuedSession existingSession = resolveExistingSession(request.verificationSession());
+
         MobileOtpSentResponse response = mobileOtpService.sendOtp(request.mobileNumber(), clientIp(httpRequest));
         // A new challenge resets the verification; any older unused proof is void.
         verificationGrantService.invalidate(
                 VerificationChannel.MOBILE, MobileNumberNormalizer.normalize(request.mobileNumber()));
-        return ResponseEntity.ok(ApiResponse.success(response));
+
+        IssuedSession session = (existingSession != null)
+                ? existingSession
+                : verificationSessionService.create();
+
+        return ResponseEntity.ok(ApiResponse.success(new MobileOtpSentResponse(
+                response.message(),
+                response.expiresInSeconds(),
+                response.resendCooldownSeconds(),
+                session.token(),
+                session.expiresAt(),
+                session.expiresInSeconds())));
     }
 
     @PostMapping("/verify")
@@ -66,6 +94,12 @@ public class MobileOtpController {
                 request.verificationSession());
         return ResponseEntity.ok(ApiResponse.success(
                 new MobileOtpVerifiedResponse(response.verified(), response.message(), grant)));
+    }
+
+    private IssuedSession resolveExistingSession(String rawSessionToken) {
+        return (rawSessionToken == null || rawSessionToken.isBlank())
+                ? null
+                : verificationSessionService.requireActiveIssued(rawSessionToken);
     }
 
     private static String clientIp(HttpServletRequest request) {

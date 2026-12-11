@@ -2,6 +2,8 @@ package com.rttmt.modules.onboarding.emailotp.controller;
 
 import com.rttmt.modules.onboarding.auth.verification.VerificationChannel;
 import com.rttmt.modules.onboarding.auth.verification.VerificationGrantService;
+import com.rttmt.modules.onboarding.auth.verification.VerificationSessionService;
+import com.rttmt.modules.onboarding.auth.verification.VerificationSessionService.IssuedSession;
 import com.rttmt.modules.onboarding.emailotp.EmailOtpErrorCodes;
 import com.rttmt.modules.onboarding.emailotp.config.EmailOtpProperties;
 import com.rttmt.modules.onboarding.emailotp.dto.request.SendEmailOtpRequest;
@@ -33,6 +35,14 @@ import org.springframework.web.bind.annotation.RestController;
  *   <li>{@code POST /api/v1/auth/onboarding/email-otp/verify}</li>
  * </ul>
  *
+ * <p><b>Session flow:</b> the first OTP send of a registration flow does not
+ * supply a {@code verificationSession}; this endpoint creates one automatically
+ * and returns its opaque token in the send response. The client then presents the
+ * same session to email verify, mobile send/verify and onboarding token issuance.
+ * When the optional {@code verificationSession} is supplied on a resend it is
+ * validated first and the existing session is reused. A separate empty-session
+ * call is therefore not required.
+ *
  * <p><b>Rate limiting:</b> per-email (persisted, in {@code EmailOtpService}) +
  * per-IP ({@link OtpRateLimiter}). No OTP/secret in responses.
  */
@@ -47,15 +57,18 @@ public class EmailOtpController {
     private final OtpRateLimiter rateLimiter;
     private final EmailOtpProperties properties;
     private final VerificationGrantService verificationGrantService;
+    private final VerificationSessionService verificationSessionService;
 
     public EmailOtpController(EmailOtpService emailOtpService,
                               OtpRateLimiter rateLimiter,
                               EmailOtpProperties properties,
-                              VerificationGrantService verificationGrantService) {
+                              VerificationGrantService verificationGrantService,
+                              VerificationSessionService verificationSessionService) {
         this.emailOtpService = emailOtpService;
         this.rateLimiter = rateLimiter;
         this.properties = properties;
         this.verificationGrantService = verificationGrantService;
+        this.verificationSessionService = verificationSessionService;
     }
 
     @PostMapping("/send")
@@ -63,11 +76,29 @@ public class EmailOtpController {
             @Valid @RequestBody SendEmailOtpRequest request,
             HttpServletRequest httpRequest) {
         enforceIpRateLimit(IP_SEND_PREFIX + clientIp(httpRequest));
+
+        // Validate a caller-supplied session BEFORE delivering an OTP. When no
+        // session is supplied this is the first send: create it after the send
+        // succeeds so a rejected send (cooldown/rate limit/provider) does not
+        // leave orphan sessions behind.
+        IssuedSession existingSession = resolveExistingSession(request.verificationSession());
+
         EmailOtpSentResponse response = emailOtpService.sendOtp(request.email());
         // A new challenge resets the verification; any older unused proof is void.
         verificationGrantService.invalidate(
                 VerificationChannel.EMAIL, EmailOtpService.normalizeEmail(request.email()));
-        return ResponseEntity.ok(ApiResponse.success(response));
+
+        IssuedSession session = (existingSession != null)
+                ? existingSession
+                : verificationSessionService.create();
+
+        return ResponseEntity.ok(ApiResponse.success(new EmailOtpSentResponse(
+                response.message(),
+                response.expiresInSeconds(),
+                response.resendCooldownSeconds(),
+                session.token(),
+                session.expiresAt(),
+                session.expiresInSeconds())));
     }
 
     @PostMapping("/verify")
@@ -85,6 +116,12 @@ public class EmailOtpController {
                 request.verificationSession());
         return ResponseEntity.ok(ApiResponse.success(
                 new EmailOtpVerifiedResponse(response.verified(), response.message(), grant)));
+    }
+
+    private IssuedSession resolveExistingSession(String rawSessionToken) {
+        return (rawSessionToken == null || rawSessionToken.isBlank())
+                ? null
+                : verificationSessionService.requireActiveIssued(rawSessionToken);
     }
 
     private void enforceIpRateLimit(String key) {
