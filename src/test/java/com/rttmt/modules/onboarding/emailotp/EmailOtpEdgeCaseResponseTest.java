@@ -5,6 +5,7 @@ import com.rttmt.integration.providers.email.EmailDeliveryResult;
 import com.rttmt.integration.providers.email.EmailProvider;
 import com.rttmt.modules.onboarding.emailotp.entity.EmailOtp;
 import com.rttmt.modules.onboarding.emailotp.repository.EmailOtpRepository;
+import com.rttmt.modules.onboarding.auth.verification.VerificationSessionService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -47,6 +48,7 @@ class EmailOtpEdgeCaseResponseTest {
 
     @Autowired private MockMvc mvc;
     @Autowired private EmailOtpRepository repository;
+    @Autowired private VerificationSessionService sessionService;
 
     @MockitoBean private EmailProvider emailProvider;
 
@@ -243,7 +245,8 @@ class EmailOtpEdgeCaseResponseTest {
 
     private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder verifyReq(String email, String otp) {
         return post(VERIFY_URL).contentType(MediaType.APPLICATION_JSON)
-                .content("{\"email\":\"" + email + "\",\"otp\":\"" + otp + "\"}");
+                .content("{\"email\":\"" + email + "\",\"otp\":\"" + otp + "\","
+                        + "\"verificationSession\":\"" + sessionService.create().token() + "\"}");
     }
 
     private String sendAndCaptureOtp() {

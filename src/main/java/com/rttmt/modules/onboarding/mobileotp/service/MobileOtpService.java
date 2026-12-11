@@ -13,6 +13,7 @@ import com.rttmt.modules.onboarding.mobileotp.enums.MobileOtpStatus;
 import com.rttmt.modules.onboarding.mobileotp.repository.MobileOtpRepository;
 import com.rttmt.shared.exception.BusinessException;
 import com.rttmt.shared.exception.ErrorCode;
+import com.rttmt.shared.security.OnboardingIdentityProperties;
 import org.springframework.dao.ConcurrencyFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
@@ -49,6 +50,7 @@ public class MobileOtpService {
     private final Msg91WidgetProvider widgetProvider;
     private final OtpRateLimiter rateLimiter;
     private final EmailOtpProperties properties;
+    private final OnboardingIdentityProperties identityProperties;
     private final Clock clock;
     private final TransactionTemplate transactionTemplate;
 
@@ -56,12 +58,14 @@ public class MobileOtpService {
                             Msg91WidgetProvider widgetProvider,
                             OtpRateLimiter rateLimiter,
                             EmailOtpProperties properties,
+                            OnboardingIdentityProperties identityProperties,
                             Clock clock,
                             PlatformTransactionManager transactionManager) {
         this.repository = repository;
         this.widgetProvider = widgetProvider;
         this.rateLimiter = rateLimiter;
         this.properties = properties;
+        this.identityProperties = identityProperties;
         this.clock = clock;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
     }
@@ -95,10 +99,17 @@ public class MobileOtpService {
         Instant now = clock.instant();
         MobileOtp record = repository.findByMobileForUpdate(mobile).orElse(null);
 
-        // already verified?
+        // Already verified? A fresh verification is still protected from being reset,
+        // but once the verification proof is stale the contact may be re-verified.
+        // The old proof is cleared when the new challenge is issued, so it can never
+        // become valid again. Cooldown / attempt / rate limits below are unchanged.
         if (record != null && record.getOtpStatus() == MobileOtpStatus.VERIFIED) {
-            throw new BusinessException(MobileOtpErrorCodes.MOBILE_ALREADY_VERIFIED,
-                    MobileOtpErrorCodes.MSG_ALREADY_VERIFIED, HttpStatus.CONFLICT);
+            boolean stillFresh = record.getVerifiedAt() != null
+                    && record.getVerifiedAt().plus(identityProperties.getVerificationTtl()).isAfter(now);
+            if (stillFresh) {
+                throw new BusinessException(MobileOtpErrorCodes.MOBILE_ALREADY_VERIFIED,
+                        MobileOtpErrorCodes.MSG_ALREADY_VERIFIED, HttpStatus.CONFLICT);
+            }
         }
 
         // resend cooldown

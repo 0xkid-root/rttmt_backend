@@ -12,6 +12,7 @@ import com.rttmt.modules.onboarding.repository.MerchantOnboardingRepository;
 import com.rttmt.modules.onboarding.service.validation.PanGstinValidator;
 import com.rttmt.shared.exception.BusinessException;
 import com.rttmt.shared.exception.ResourceNotFoundException;
+import com.rttmt.shared.security.OnboardingPrincipal;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
@@ -264,15 +265,25 @@ public class GstinVerificationService {
         if (caller == null || caller.isBlank() || "anonymousUser".equals(caller)) {
             throw new BusinessException(ONBOARDING_OWNERSHIP_MISMATCH, "Access is denied.", HttpStatus.FORBIDDEN);
         }
-        if (!callerMatchesOnboarding(app, caller)) {
+        if (!callerMatchesOnboarding(app, authentication)) {
             throw new BusinessException(ONBOARDING_OWNERSHIP_MISMATCH, "Access is denied.", HttpStatus.FORBIDDEN);
         }
     }
 
-    /** Match trusted caller against DB record contact info; NOT `onboardingReference`; NOT request-supplied caller data. */
-    private static boolean callerMatchesOnboarding(MerchantOnboarding app, String caller) {
-        String c = caller.trim();
-        return equalsIgnoreCase(app.getEmail(), c) || equalsIgnoreCase(app.getMobile(), c);
+    /**
+     * Match trusted caller against DB record contact info; NOT `onboardingReference`;
+     * NOT request-supplied caller data. An onboarding JWT principal carries the
+     * merchant ID as its name plus server-resolved verified contacts, so the
+     * Phase 1 bridge can match those contacts without trusting the request body.
+     * Full application/document ownership enforcement remains Phase 2.
+     */
+    private static boolean callerMatchesOnboarding(MerchantOnboarding app, Authentication authentication) {
+        if (authentication.getPrincipal() instanceof OnboardingPrincipal principal) {
+            return equalsIgnoreCase(app.getEmail(), principal.email())
+                    || equalsIgnoreCase(app.getMobile(), principal.mobile());
+        }
+        String caller = authentication.getName();
+        return equalsIgnoreCase(app.getEmail(), caller) || equalsIgnoreCase(app.getMobile(), caller);
     }
 
     private static boolean equalsIgnoreCase(String a, String b) {

@@ -2,11 +2,17 @@ package com.rttmt.modules.onboarding;
 
 import com.rttmt.integration.providers.kyc.PanVerificationProvider;
 import com.rttmt.integration.providers.kyc.PanVerificationResult;
+import com.rttmt.integration.providers.kyc.PanVerificationStatus;
 import com.rttmt.integration.providers.kyc.UnavailablePanVerificationProvider;
+import com.rttmt.modules.document.entity.MerchantOnboardingDocument;
+import com.rttmt.modules.document.enums.DocumentType;
+import com.rttmt.modules.document.enums.DocumentUploadStatus;
 import com.rttmt.modules.document.repository.MerchantOnboardingDocumentRepository;
 import com.rttmt.modules.onboarding.entity.MerchantOnboarding;
 import com.rttmt.modules.onboarding.entity.MerchantOnboardingDirector;
+import com.rttmt.modules.onboarding.entity.MerchantOnboardingSignatory;
 import com.rttmt.modules.onboarding.enums.OnboardingStatus;
+import com.rttmt.modules.onboarding.enums.OnboardingStepStatus;
 import com.rttmt.modules.onboarding.enums.VerificationState;
 import com.rttmt.modules.onboarding.repository.MerchantOnboardingDirectorRepository;
 import com.rttmt.modules.onboarding.repository.MerchantOnboardingRepository;
@@ -25,6 +31,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -125,7 +132,7 @@ class SignatoryKycServiceTest {
     @DisplayName("Simulated provider never becomes genuinely VERIFIED")
     void simulatedNotVerified() {
         // provider that returns SIMULATED
-        PanVerificationProvider simulated = (pan, name) -> new PanVerificationResult(VerificationState.SIMULATED, name, false, "simulated");
+        PanVerificationProvider simulated = (pan, name) -> new PanVerificationResult(PanVerificationStatus.SIMULATED, name, false, "simulated");
         PanEncryptionService pan = new PanEncryptionService("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
         SignatoryKycService svc = new SignatoryKycService(onboardingRepository, directorRepository, signatoryRepository,
                 progressRepository, documentRepository, pan, simulated);
@@ -135,6 +142,82 @@ class SignatoryKycServiceTest {
         when(documentRepository.findByOnboarding_Id(1L)).thenReturn(java.util.List.of());
         var resp = svc.saveSignatory(REF, new SignatoryRequest(null, "Aditya Vikram Rao", "Director", "aditya@acme.in", "919876543210", "AAACA7823K", null));
         assertThat(resp.panVerificationStatus()).isNotEqualTo(VerificationState.VERIFIED);
+    }
+
+    @Test
+    @DisplayName("Step 5 completes only with all four documents for the correct signatory; removing one reverts completion")
+    void step5RequiresAllFourDocsForSignatory() {
+        MerchantOnboarding app = app();
+        MerchantOnboardingSignatory s = signatory(app, 5L);
+        completeSignatory(s);
+        List<MerchantOnboardingDocument> docs = allFourDocs(app, s);
+        when(documentRepository.findByOnboarding_Id(1L)).thenReturn(docs);
+        when(signatoryRepository.save(any(MerchantOnboardingSignatory.class))).thenReturn(s);
+        when(onboardingRepository.save(any(MerchantOnboarding.class))).thenReturn(app);
+
+        service.refreshKycAndProgress(app, s);
+
+        assertThat(step5Status(app)).isEqualTo(OnboardingStepStatus.COMPLETED);
+        assertThat(app.getCurrentStep()).isEqualTo(6);
+        assertThat(s.getKycStatus()).isEqualTo(VerificationState.VERIFIED);
+
+        // Simulate deletion of one persisted document: Step 5 must be recalculated as incomplete.
+        when(documentRepository.findByOnboarding_Id(1L)).thenReturn(docs.subList(0, 3));
+        service.refreshKycAndProgress(app, s);
+
+        assertThat(step5Status(app)).isEqualTo(OnboardingStepStatus.IN_PROGRESS);
+        assertThat(s.getKycStatus()).isEqualTo(VerificationState.PENDING);
+    }
+
+    @Test
+    @DisplayName("Documents associated with a different signatory do not satisfy Step 5")
+    void step5RejectsDocsForAnotherSignatory() {
+        MerchantOnboarding app = app();
+        MerchantOnboardingSignatory s = signatory(app, 5L);
+        completeSignatory(s);
+        MerchantOnboardingSignatory other = signatory(app, 6L);
+        when(documentRepository.findByOnboarding_Id(1L)).thenReturn(allFourDocs(app, other));
+        when(signatoryRepository.save(any(MerchantOnboardingSignatory.class))).thenReturn(s);
+        when(onboardingRepository.save(any(MerchantOnboarding.class))).thenReturn(app);
+
+        service.refreshKycAndProgress(app, s);
+
+        assertThat(step5Status(app)).isEqualTo(OnboardingStepStatus.IN_PROGRESS);
+        assertThat(s.getKycStatus()).isEqualTo(VerificationState.PENDING);
+    }
+
+    private static MerchantOnboardingSignatory signatory(MerchantOnboarding app, Long id) {
+        MerchantOnboardingSignatory s = new MerchantOnboardingSignatory();
+        s.setId(id);
+        s.setOnboarding(app);
+        return s;
+    }
+
+    private static void completeSignatory(MerchantOnboardingSignatory s) {
+        s.setFullName("Aditya Vikram Rao");
+        s.setDesignation("Director");
+        s.setEmail("aditya@acme.in");
+        s.setMobileNumber("919876543210");
+        s.setPanNumberEncrypted(new byte[]{1});
+        s.setPanVerificationStatus(VerificationState.VERIFIED);
+        s.setKycStatus(VerificationState.PENDING);
+    }
+
+    private static List<MerchantOnboardingDocument> allFourDocs(MerchantOnboarding app, MerchantOnboardingSignatory signatory) {
+        return java.util.Arrays.stream(DocumentType.SIGNATORY_KYC_TYPES).map(type -> {
+            MerchantOnboardingDocument d = new MerchantOnboardingDocument();
+            d.setOnboarding(app);
+            d.setSignatory(signatory);
+            d.setDocumentType(type.name());
+            d.setUploadStatus(DocumentUploadStatus.UPLOADED);
+            return d;
+        }).toList();
+    }
+
+    private static OnboardingStepStatus step5Status(MerchantOnboarding app) {
+        return app.getStepProgress().stream()
+                .filter(p -> p.getStepNumber() == SignatoryKycService.KYC_STEP)
+                .findFirst().orElseThrow().getStepStatus();
     }
 }
 

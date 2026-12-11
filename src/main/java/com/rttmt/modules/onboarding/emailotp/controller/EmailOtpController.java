@@ -1,5 +1,7 @@
 package com.rttmt.modules.onboarding.emailotp.controller;
 
+import com.rttmt.modules.onboarding.auth.verification.VerificationChannel;
+import com.rttmt.modules.onboarding.auth.verification.VerificationGrantService;
 import com.rttmt.modules.onboarding.emailotp.EmailOtpErrorCodes;
 import com.rttmt.modules.onboarding.emailotp.config.EmailOtpProperties;
 import com.rttmt.modules.onboarding.emailotp.dto.request.SendEmailOtpRequest;
@@ -44,13 +46,16 @@ public class EmailOtpController {
     private final EmailOtpService emailOtpService;
     private final OtpRateLimiter rateLimiter;
     private final EmailOtpProperties properties;
+    private final VerificationGrantService verificationGrantService;
 
     public EmailOtpController(EmailOtpService emailOtpService,
                               OtpRateLimiter rateLimiter,
-                              EmailOtpProperties properties) {
+                              EmailOtpProperties properties,
+                              VerificationGrantService verificationGrantService) {
         this.emailOtpService = emailOtpService;
         this.rateLimiter = rateLimiter;
         this.properties = properties;
+        this.verificationGrantService = verificationGrantService;
     }
 
     @PostMapping("/send")
@@ -59,6 +64,9 @@ public class EmailOtpController {
             HttpServletRequest httpRequest) {
         enforceIpRateLimit(IP_SEND_PREFIX + clientIp(httpRequest));
         EmailOtpSentResponse response = emailOtpService.sendOtp(request.email());
+        // A new challenge resets the verification; any older unused proof is void.
+        verificationGrantService.invalidate(
+                VerificationChannel.EMAIL, EmailOtpService.normalizeEmail(request.email()));
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 
@@ -67,8 +75,16 @@ public class EmailOtpController {
             @Valid @RequestBody VerifyEmailOtpRequest request,
             HttpServletRequest httpRequest) {
         enforceIpRateLimit(IP_VERIFY_PREFIX + clientIp(httpRequest));
+        // Validate the session BEFORE the OTP is consumed, so an invalid session
+        // never burns the challenge or its attempts.
+        verificationGrantService.requireActiveSession(request.verificationSession());
         EmailOtpVerifiedResponse response = emailOtpService.verifyOtp(request.email(), request.otp());
-        return ResponseEntity.ok(ApiResponse.success(response));
+        String email = EmailOtpService.normalizeEmail(request.email());
+        String grant = verificationGrantService.issue(
+                VerificationChannel.EMAIL, email, emailOtpService.emailVerifiedAt(email),
+                request.verificationSession());
+        return ResponseEntity.ok(ApiResponse.success(
+                new EmailOtpVerifiedResponse(response.verified(), response.message(), grant)));
     }
 
     private void enforceIpRateLimit(String key) {

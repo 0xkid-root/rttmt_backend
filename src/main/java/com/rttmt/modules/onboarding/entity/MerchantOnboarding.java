@@ -43,6 +43,15 @@ public class MerchantOnboarding extends AuditableEntity {
     @Column(name = "id")
     private Long id;
 
+    /**
+     * Owning authenticated merchant ({@code merchant_account.id}). Assigned only
+     * from the validated JWT principal at creation. Nullable for legacy rows
+     * whose ownership cannot be proven; such rows are never exposed through the
+     * merchant APIs (the ownership guard returns 404).
+     */
+    @Column(name = "merchant_id")
+    private Long merchantId;
+
     /** Unique public application reference (e.g. RTTMT-ONB-XXXXXXXX). Not the DB PK. */
     @Column(name = "onboarding_reference", nullable = false, length = 40, unique = true)
     private String onboardingReference;

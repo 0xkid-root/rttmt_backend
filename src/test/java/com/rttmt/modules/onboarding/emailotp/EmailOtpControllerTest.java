@@ -1,6 +1,7 @@
 package com.rttmt.modules.onboarding.emailotp;
 
 import com.rttmt.modules.onboarding.emailotp.repository.EmailOtpRepository;
+import com.rttmt.modules.onboarding.auth.verification.VerificationSessionService;
 
 import com.rttmt.integration.providers.email.EmailProvider;
 import org.junit.jupiter.api.BeforeEach;
@@ -29,8 +30,13 @@ class EmailOtpControllerTest {
 
     @Autowired private MockMvc mvc;
     @Autowired private EmailOtpRepository repository;
+    @Autowired private VerificationSessionService sessionService;
 
     @MockitoBean private EmailProvider emailProvider;
+
+    private String session() {
+        return sessionService.create().token();
+    }
 
     @BeforeEach
     void setUp() {
@@ -113,7 +119,8 @@ class EmailOtpControllerTest {
     void verifyInvalidOtpFormat() throws Exception {
         mvc.perform(post(VERIFY_URL)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"email\":\"merchant@example.com\",\"otp\":\"abc\"}"))
+                        .content("{\"email\":\"merchant@example.com\",\"otp\":\"abc\",\"verificationSession\":\""
+                                + session() + "\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error.code").value("OTP_INVALID"));
     }
@@ -123,7 +130,8 @@ class EmailOtpControllerTest {
     void verifyShortOtp() throws Exception {
         mvc.perform(post(VERIFY_URL)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"email\":\"merchant@example.com\",\"otp\":\"12345\"}"))
+                        .content("{\"email\":\"merchant@example.com\",\"otp\":\"12345\",\"verificationSession\":\""
+                                + session() + "\"}"))
                 .andExpect(status().isBadRequest());
     }
 
@@ -132,7 +140,8 @@ class EmailOtpControllerTest {
     void verifyNoActiveOtp() throws Exception {
         mvc.perform(post(VERIFY_URL)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"email\":\"nobody@example.com\",\"otp\":\"123456\"}"))
+                        .content("{\"email\":\"nobody@example.com\",\"otp\":\"123456\",\"verificationSession\":\""
+                                + session() + "\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error.code").value("OTP_INVALID"))
                 .andExpect(jsonPath("$.error.message", not(containsString("hash"))));
@@ -143,7 +152,8 @@ class EmailOtpControllerTest {
     void verifyInvalidEmail() throws Exception {
         mvc.perform(post(VERIFY_URL)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"email\":\"bad\",\"otp\":\"123456\"}"))
+                        .content("{\"email\":\"bad\",\"otp\":\"123456\",\"verificationSession\":\""
+                                + session() + "\"}"))
                 .andExpect(status().isBadRequest());
     }
 

@@ -19,13 +19,19 @@ public final class PanGstinValidator {
     private PanGstinValidator() {
     }
 
+    /** Canonical form used for validation, encryption and duplicate fingerprinting. */
+    public static String normalizePan(String pan) {
+        return pan == null ? null : pan.trim().toUpperCase(java.util.Locale.ROOT);
+    }
+
     public static boolean isValidPan(String pan) {
-        return pan != null && PAN.matcher(pan.trim().toUpperCase()).matches();
+        String normalized = normalizePan(pan);
+        return normalized != null && PAN.matcher(normalized).matches();
     }
 
     public static void validatePan(String pan) {
         if (!isValidPan(pan)) {
-            throw new BusinessException(INVALID_PAN, "Company PAN is invalid.", HttpStatus.BAD_REQUEST);
+            throw new BusinessException(INVALID_PAN, "PAN is invalid.", HttpStatus.BAD_REQUEST);
         }
     }
 

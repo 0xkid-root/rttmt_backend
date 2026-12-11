@@ -25,6 +25,7 @@ public record ComplianceResponse(
 
         PepStatus pepStatus,
         String pepDetails,                       // applicant disclosure; not screening; not logged
+        boolean pepEnhancedReviewRequired,       // true only for UNKNOWN (Pending Inquiry); never verified/cleared
         Instant pepDeclarationAt,
 
         TaxResidencyStatus taxResidency,
@@ -53,7 +54,7 @@ public record ComplianceResponse(
                 d.getRefundPolicyUrl(), d.getTermsOfServiceUrl(), d.getPrivacyPolicyUrl(),
                 d.getGrievanceEmail(), d.getGrievancePhone(),
                 d.isRestrictedBusinessDeclaration(), d.getRestrictedBusinessDeclarationAt(), d.getRestrictedBusinessPolicyVersion(),
-                d.getPepStatus(), d.getPepDetails(), d.getPepDeclarationAt(),
+                d.getPepStatus(), d.getPepDetails(), d.getPepStatus() == PepStatus.UNKNOWN, d.getPepDeclarationAt(),
                 d.getTaxResidency(), d.getTaxResidencyCountry(),
                 d.getForeignTaxIdNumberEncrypted() != null, maskTax(d, true),
                 d.getFatcaCrsClassification(),

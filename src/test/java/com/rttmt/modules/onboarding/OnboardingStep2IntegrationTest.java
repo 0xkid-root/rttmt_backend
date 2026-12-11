@@ -7,12 +7,16 @@ import com.rttmt.modules.onboarding.entity.MerchantOnboarding;
 import com.rttmt.modules.onboarding.entity.MerchantOnboardingDetails;
 import com.rttmt.modules.onboarding.enums.OnboardingStatus;
 import com.rttmt.modules.onboarding.enums.OnboardingStepStatus;
+import com.rttmt.modules.onboarding.identity.entity.MerchantAccount;
+import com.rttmt.modules.onboarding.identity.enums.MerchantAccountStatus;
+import com.rttmt.modules.onboarding.identity.repository.MerchantAccountRepository;
 import com.rttmt.modules.onboarding.mobileotp.entity.MobileOtp;
 import com.rttmt.modules.onboarding.mobileotp.enums.MobileOtpStatus;
 import com.rttmt.modules.onboarding.mobileotp.repository.MobileOtpRepository;
 import com.rttmt.modules.onboarding.repository.MerchantOnboardingDetailsRepository;
 import com.rttmt.modules.onboarding.repository.MerchantOnboardingRepository;
 import com.rttmt.modules.onboarding.repository.MerchantOnboardingStepProgressRepository;
+import com.rttmt.shared.security.OnboardingPrincipal;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -20,22 +24,25 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
-import org.springframework.security.test.context.support.WithMockUser;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
 import java.time.Instant;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-/** Real MySQL; no MSG91 live; verifies DB persistence, 1:1, progress, Flyway+validate. */
+/** Real MySQL; no MSG91 live; verifies DB persistence, 1:1, progress, identity consistency, Flyway+validate. */
 @SpringBootTest
 @AutoConfigureMockMvc
-@WithMockUser
 class OnboardingStep2IntegrationTest {
 
     private static final String EMAIL = "merchant@example.com";
@@ -47,13 +54,18 @@ class OnboardingStep2IntegrationTest {
     @Autowired private MerchantOnboardingStepProgressRepository progressRepo;
     @Autowired private EmailOtpRepository emailOtpRepo;
     @Autowired private MobileOtpRepository mobileOtpRepo;
+    @Autowired private MerchantAccountRepository accountRepo;
+
+    private Long merchantId;
 
     @BeforeEach
     void setUp() {
         onboardingRepo.deleteAll();
         emailOtpRepo.deleteAll();
         mobileOtpRepo.deleteAll();
+        accountRepo.deleteAll();
         seedVerifiedContacts();
+        merchantId = seedMerchantAccount();
     }
 
     private void seedVerifiedContacts() {
@@ -81,8 +93,29 @@ class OnboardingStep2IntegrationTest {
         mobileOtpRepo.save(mobile);
     }
 
+    private Long seedMerchantAccount() {
+        Instant now = Instant.now();
+        MerchantAccount account = new MerchantAccount();
+        account.setEmail(EMAIL);
+        account.setEmailVerifiedAt(now);
+        account.setMobile(MOBILE);
+        account.setMobileVerifiedAt(now);
+        account.setStatus(MerchantAccountStatus.ACTIVE);
+        account.setTokenVersion(0L);
+        return accountRepo.saveAndFlush(account).getId();
+    }
+
+    private RequestPostProcessor authenticatedMerchant() {
+        OnboardingPrincipal principal = new OnboardingPrincipal(
+                String.valueOf(merchantId), EMAIL, MOBILE);
+        var auth = UsernamePasswordAuthenticationToken.authenticated(
+                principal, null, List.of(new SimpleGrantedAuthority("ONBOARDING_ACCESS")));
+        return authentication(auth);
+    }
+
     private String createApplication() throws Exception {
         String body = mvc.perform(post("/api/v1/onboarding/applications")
+                        .with(authenticatedMerchant())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"" + EMAIL + "\",\"mobileNumber\":\"+916299349073\"}"))
                 .andExpect(status().isOk())
@@ -94,7 +127,7 @@ class OnboardingStep2IntegrationTest {
     }
 
     @Test
-    @DisplayName("Flyway V3-V5 + schema validate; app created after OTPs; 1:1 details; progress unique; Step2 flow")
+    @DisplayName("Flyway + schema validate; app created after OTPs; 1:1 details; progress unique; Step2 flow")
     void endToEndStep2() throws Exception {
         String ref = createApplication();
         assertThat(ref).startsWith("RTTMT-ONB-");
@@ -119,12 +152,16 @@ class OnboardingStep2IntegrationTest {
                  "averageTransactionValue":4500.00}""";
 
         // Step 2 PUT
-        mvc.perform(put("/api/v1/onboarding/" + ref + "/business-profile").contentType(MediaType.APPLICATION_JSON).content(profile))
+        mvc.perform(put("/api/v1/onboarding/" + ref + "/business-profile")
+                        .with(authenticatedMerchant())
+                        .contentType(MediaType.APPLICATION_JSON).content(profile))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.brandName").value("RTTMT"))
                 .andExpect(jsonPath("$.data.completed").value(true));
         // repeated PUT -> no duplicate
-        mvc.perform(put("/api/v1/onboarding/" + ref + "/business-profile").contentType(MediaType.APPLICATION_JSON).content(profile))
+        mvc.perform(put("/api/v1/onboarding/" + ref + "/business-profile")
+                        .with(authenticatedMerchant())
+                        .contentType(MediaType.APPLICATION_JSON).content(profile))
                 .andExpect(status().isOk());
 
         app = onboardingRepo.findByOnboardingReference(ref).orElseThrow();
@@ -140,7 +177,8 @@ class OnboardingStep2IntegrationTest {
         assertThat(d.getBusinessCategory().name()).isEqualTo("FINANCIAL_SERVICES_FINTECH");
 
         // GET retrieval
-        mvc.perform(get("/api/v1/onboarding/" + ref + "/business-profile"))
+        mvc.perform(get("/api/v1/onboarding/" + ref + "/business-profile")
+                        .with(authenticatedMerchant()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.brandName").value("RTTMT"))
                 .andExpect(jsonPath("$.data.averageTransactionValue").value(4500.00));
@@ -151,24 +189,29 @@ class OnboardingStep2IntegrationTest {
     void validation() throws Exception {
         String ref = createApplication();
         // invalid category
-        mvc.perform(put("/api/v1/onboarding/" + ref + "/business-profile").contentType(MediaType.APPLICATION_JSON)
+        mvc.perform(put("/api/v1/onboarding/" + ref + "/business-profile")
+                        .with(authenticatedMerchant()).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"businessOperatingName\":\"X\",\"businessCategory\":\"NOPE\",\"businessSubcategory\":\"s\",\"websiteUrl\":\"https://x.com\",\"businessDescription\":\"d\",\"expectedMonthlyVolume\":\"TIER_3\",\"averageTransactionValue\":1}"))
                 .andExpect(status().isBadRequest());
         // invalid website url
-        mvc.perform(put("/api/v1/onboarding/" + ref + "/business-profile").contentType(MediaType.APPLICATION_JSON)
+        mvc.perform(put("/api/v1/onboarding/" + ref + "/business-profile")
+                        .with(authenticatedMerchant()).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"businessOperatingName\":\"X\",\"businessCategory\":\"FINANCIAL_SERVICES_FINTECH\",\"businessSubcategory\":\"s\",\"websiteUrl\":\"not a url\",\"businessDescription\":\"d\",\"expectedMonthlyVolume\":\"TIER_3\",\"averageTransactionValue\":1}"))
                 .andExpect(status().isBadRequest());
         // description too long
         String longDesc = "a".repeat(1001);
-        mvc.perform(put("/api/v1/onboarding/" + ref + "/business-profile").contentType(MediaType.APPLICATION_JSON)
+        mvc.perform(put("/api/v1/onboarding/" + ref + "/business-profile")
+                        .with(authenticatedMerchant()).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"businessOperatingName\":\"X\",\"businessCategory\":\"FINANCIAL_SERVICES_FINTECH\",\"businessSubcategory\":\"s\",\"websiteUrl\":\"https://x.com\",\"businessDescription\":\"" + longDesc + "\",\"expectedMonthlyVolume\":\"TIER_3\",\"averageTransactionValue\":1}"))
                 .andExpect(status().isBadRequest());
         // invalid monthly volume
-        mvc.perform(put("/api/v1/onboarding/" + ref + "/business-profile").contentType(MediaType.APPLICATION_JSON)
+        mvc.perform(put("/api/v1/onboarding/" + ref + "/business-profile")
+                        .with(authenticatedMerchant()).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"businessOperatingName\":\"X\",\"businessCategory\":\"FINANCIAL_SERVICES_FINTECH\",\"businessSubcategory\":\"s\",\"websiteUrl\":\"https://x.com\",\"businessDescription\":\"d\",\"expectedMonthlyVolume\":\"TIER_99\",\"averageTransactionValue\":1}"))
                 .andExpect(status().isBadRequest());
         // invalid amount
-        mvc.perform(put("/api/v1/onboarding/" + ref + "/business-profile").contentType(MediaType.APPLICATION_JSON)
+        mvc.perform(put("/api/v1/onboarding/" + ref + "/business-profile")
+                        .with(authenticatedMerchant()).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"businessOperatingName\":\"X\",\"businessCategory\":\"FINANCIAL_SERVICES_FINTECH\",\"businessSubcategory\":\"s\",\"websiteUrl\":\"https://x.com\",\"businessDescription\":\"d\",\"expectedMonthlyVolume\":\"TIER_3\",\"averageTransactionValue\":-1}"))
                 .andExpect(status().isBadRequest());
         // not completed
@@ -177,14 +220,33 @@ class OnboardingStep2IntegrationTest {
     }
 
     @Test
-    @DisplayName("Nonexistent application -> 404; create rejected if OTP not verified -> 400")
+    @DisplayName("Nonexistent application -> 400/404; create rejected if OTP not verified -> 400")
     void notFoundAndOtp() throws Exception {
-        mvc.perform(put("/api/v1/onboarding/RTTMT-ONB-NOPE/business-profile").contentType(MediaType.APPLICATION_JSON).content("{}"))
-                .andExpect(status().isBadRequest()); // validation first
-        // create rejected when contacts not verified
-        mvc.perform(post("/api/v1/onboarding/applications").contentType(MediaType.APPLICATION_JSON)
+        mvc.perform(put("/api/v1/onboarding/RTTMT-ONB-NOPE/business-profile")
+                        .with(authenticatedMerchant()).contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isNotFound()); // ownership guard: unknown reference is not disclosed
+        // create rejected when contacts are no longer verified
+        emailOtpRepo.deleteAll();
+        mvc.perform(post("/api/v1/onboarding/applications")
+                        .with(authenticatedMerchant()).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + EMAIL + "\",\"mobileNumber\":\"916299349073\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("EMAIL_NOT_VERIFIED"));
+    }
+
+    @Test
+    @DisplayName("Application creation rejects contacts that do not match the authenticated merchant")
+    void createRejectsMismatchedContacts() throws Exception {
+        mvc.perform(post("/api/v1/onboarding/applications")
+                        .with(authenticatedMerchant()).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"unknown@example.com\",\"mobileNumber\":\"916299349073\"}"))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error.code").value("MERCHANT_CONTACT_MISMATCH"));
+
+        mvc.perform(post("/api/v1/onboarding/applications")
+                        .with(authenticatedMerchant()).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + EMAIL + "\",\"mobileNumber\":\"919999999999\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error.code").value("MERCHANT_CONTACT_MISMATCH"));
     }
 }
-

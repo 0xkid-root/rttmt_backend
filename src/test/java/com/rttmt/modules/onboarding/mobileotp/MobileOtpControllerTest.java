@@ -3,6 +3,7 @@ package com.rttmt.modules.onboarding.mobileotp;
 import com.rttmt.integration.msg91.Msg91WidgetProvider;
 import com.rttmt.integration.msg91.Msg91WidgetResult;
 import com.rttmt.modules.onboarding.mobileotp.repository.MobileOtpRepository;
+import com.rttmt.modules.onboarding.auth.verification.VerificationSessionService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -30,8 +31,13 @@ class MobileOtpControllerTest {
 
     @Autowired private MockMvc mvc;
     @Autowired private MobileOtpRepository repository;
+    @Autowired private VerificationSessionService sessionService;
 
     @MockitoBean private Msg91WidgetProvider widgetProvider;
+
+    private String session() {
+        return sessionService.create().token();
+    }
 
     @BeforeEach
     void setUp() {
@@ -65,14 +71,15 @@ class MobileOtpControllerTest {
     }
 
     @Test
-    @DisplayName("Verify: correct OTP -> 200 verified:true; no reqId submission; no JWT exposure")
+    @DisplayName("Verify: correct OTP -> 200 verified:true + grant; no reqId submission; no JWT exposure")
     void verifySuccess() throws Exception {
         mvc.perform(post(SEND_URL).contentType(MediaType.APPLICATION_JSON).content("{\"mobileNumber\":\"916299349073\"}"))
                 .andExpect(status().isOk());
-        mvc.perform(post(VERIFY_URL).contentType(MediaType.APPLICATION_JSON).content("{\"mobileNumber\":\"916299349073\",\"otp\":\"123456\"}"))
+        mvc.perform(post(VERIFY_URL).contentType(MediaType.APPLICATION_JSON).content("{\"mobileNumber\":\"916299349073\",\"otp\":\"123456\",\"verificationSession\":\"" + session() + "\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.verified").value(true))
                 .andExpect(jsonPath("$.data.message").value("Mobile verified successfully."))
+                .andExpect(jsonPath("$.data.verificationGrant").isNotEmpty())
                 .andExpect(jsonPath("$.data.accessToken").doesNotExist())
                 .andExpect(jsonPath("$.data.access-token").doesNotExist())
                 .andExpect(jsonPath("$.data.reqId").doesNotExist());
@@ -81,14 +88,15 @@ class MobileOtpControllerTest {
     @Test
     @DisplayName("Verify: client-supplied reqId ignored; invalid OTP format -> 400; no state -> 400")
     void verifyInvalid() throws Exception {
+        String session = session();
         // no active state
-        mvc.perform(post(VERIFY_URL).contentType(MediaType.APPLICATION_JSON).content("{\"mobileNumber\":\"916299349073\",\"otp\":\"123456\"}"))
+        mvc.perform(post(VERIFY_URL).contentType(MediaType.APPLICATION_JSON).content("{\"mobileNumber\":\"916299349073\",\"otp\":\"123456\",\"verificationSession\":\"" + session + "\"}"))
                 .andExpect(status().isBadRequest());
         // invalid format
-        mvc.perform(post(VERIFY_URL).contentType(MediaType.APPLICATION_JSON).content("{\"mobileNumber\":\"916299349073\",\"otp\":\"abc\"}"))
+        mvc.perform(post(VERIFY_URL).contentType(MediaType.APPLICATION_JSON).content("{\"mobileNumber\":\"916299349073\",\"otp\":\"abc\",\"verificationSession\":\"" + session + "\"}"))
                 .andExpect(status().isBadRequest());
         // extra reqId in body ignored (not trusted); still no active state -> 400
-        mvc.perform(post(VERIFY_URL).contentType(MediaType.APPLICATION_JSON).content("{\"mobileNumber\":\"916299349073\",\"otp\":\"123456\",\"reqId\":\"attacker\"}"))
+        mvc.perform(post(VERIFY_URL).contentType(MediaType.APPLICATION_JSON).content("{\"mobileNumber\":\"916299349073\",\"otp\":\"123456\",\"reqId\":\"attacker\",\"verificationSession\":\"" + session + "\"}"))
                 .andExpect(status().isBadRequest());
     }
 

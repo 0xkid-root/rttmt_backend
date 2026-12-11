@@ -78,7 +78,18 @@ public record ReviewResponse(
             VerificationState corporateKybStatus, boolean certificateOfIncorporation, boolean moaAoa, boolean boardResolution,
             boolean companyPan, boolean gstRegistrationCertificate, List<DocumentResponse> kybDocuments,
             BeneficialOwnerSummary beneficialOwnerSummary, int numberOfDeclaredUbos, BigDecimal totalUboHolding,
-            boolean noSingleIndividualHoldsThreshold, List<UboReview> ubos) {}
+            boolean noSingleIndividualHoldsThreshold, List<UboReview> ubos,
+            /** Entity type the requirements below are evaluated for; null when not yet saved. */
+            BusinessEntityType entityType,
+            /**
+             * True only for PRIVATE_LIMITED / PUBLIC_LIMITED. When false, the five
+             * company-specific booleans above are not applicable and must not be
+             * rendered as missing; use {@code documentRequirements} instead.
+             */
+            boolean companySpecificDocumentFlagsApplicable,
+            /** Entity-specific requirements from the shared Step 6 matrix (required + optional, uploaded state). */
+            List<DocumentRequirementReview> documentRequirements) {}
+    public record DocumentRequirementReview(String documentType, String label, boolean required, boolean uploaded) {}
     public record BeneficialOwnerSummary(int numberOfDeclaredUbos, BigDecimal totalHolding, boolean noSingleIndividualHoldsThreshold) {}
     public record UboReview(Long id, String fullName, String panMasked, BigDecimal ownershipPercentage, boolean pep, Long directorId) {}
 
@@ -87,8 +98,15 @@ public record ReviewResponse(
             String bankVerificationStatus, String bankVerificationProvider, String bankVerificationReference, Instant verifiedAt) {}
 
     public record CompliancePoliciesReview(
-            PepStatus pepStatus, TaxResidencyStatus taxResidency, String refundPolicyUrl, String termsOfServiceUrl,
-            String privacyPolicyUrl, String grievanceEmail, String grievancePhone, FatcaCrsClassification fatcaCrsClassification,
-            boolean fatcaSelfCertificationConfirmed, boolean restrictedBusinessDeclaration, boolean transactionMonitoringConsent,
-            String complianceVersion, Instant consentTimestamp, boolean externallyVerified) {} // no encrypted tax ids
+            PepStatus pepStatus, String pepDetails, boolean pepEnhancedReviewRequired, Instant pepDeclarationAt,
+            TaxResidencyStatus taxResidency, String taxResidencyCountry,
+            boolean hasForeignTaxId, String foreignTaxIdNumberMasked,
+            String refundPolicyUrl, String termsOfServiceUrl, String privacyPolicyUrl,
+            String grievanceEmail, String grievancePhone,
+            FatcaCrsClassification fatcaCrsClassification,
+            boolean hasFatcaCrsGiinOrTin, String fatcaCrsGiinOrTinMasked,
+            boolean fatcaSelfCertificationConfirmed, Instant fatcaCertificationAt, String fatcaPolicyVersion,
+            boolean restrictedBusinessDeclaration, Instant restrictedBusinessDeclarationAt, String restrictedBusinessPolicyVersion,
+            boolean transactionMonitoringConsent, Instant transactionMonitoringConsentAt, String transactionMonitoringPolicyVersion,
+            String complianceVersion, Instant consentTimestamp, boolean externallyVerified) {} // no encrypted/plaintext tax ids
 }

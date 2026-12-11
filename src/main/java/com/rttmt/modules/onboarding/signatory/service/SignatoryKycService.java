@@ -2,10 +2,10 @@ package com.rttmt.modules.onboarding.signatory.service;
 
 import com.rttmt.integration.providers.kyc.PanVerificationProvider;
 import com.rttmt.integration.providers.kyc.PanVerificationResult;
+import com.rttmt.integration.providers.kyc.PanVerificationStatus;
 import com.rttmt.modules.document.entity.MerchantOnboardingDocument;
-import com.rttmt.modules.document.enums.DocumentType;
-import com.rttmt.modules.document.enums.DocumentUploadStatus;
 import com.rttmt.modules.document.repository.MerchantOnboardingDocumentRepository;
+import com.rttmt.modules.document.validation.SignatoryDocumentPolicy;
 import com.rttmt.modules.onboarding.OnboardingSteps;
 import com.rttmt.modules.onboarding.entity.MerchantOnboarding;
 import com.rttmt.modules.onboarding.entity.MerchantOnboardingDirector;
@@ -31,6 +31,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Step 5 KYC / Authorized Signatory. Reuses existing onboarding + directors +
@@ -82,13 +83,24 @@ public class SignatoryKycService {
                             "Selected director does not belong to this onboarding application.", HttpStatus.BAD_REQUEST));
         }
 
-        // PAN format + reuse encryption; never plaintext
-        PanGstinValidator.validatePan(request.personalPan());
-        String pan = request.personalPan().trim().toUpperCase();
+        // Personal PAN format + reuse encryption; never plaintext; separate from company PAN.
+        if (!PanGstinValidator.isValidPan(request.personalPan())) {
+            throw new BusinessException(PanGstinValidator.INVALID_PAN,
+                    "Personal PAN is invalid.", HttpStatus.BAD_REQUEST);
+        }
+        String pan = request.personalPan().trim().toUpperCase(Locale.ROOT);
 
-        // no live provider; honest status; never fabricate VERIFIED
-        PanVerificationResult panResult = panVerificationProvider.verifyPan(pan, request.fullName().trim());
-        boolean nameDiscrepancy = panResult.nameDiscrepancy();
+        // Selected directors are already retrieved/stored; never create duplicates. Director name/DIN come from storage.
+        String requestedFullName = request.fullName() == null ? "" : request.fullName().trim();
+        String directorFullName = director == null || director.getFullName() == null ? "" : director.getFullName().trim();
+        String fullName = director != null && !directorFullName.isEmpty() ? directorFullName : requestedFullName;
+        if (fullName.isEmpty()) {
+            throw new BusinessException("INVALID_SIGNATORY_NAME", "Full legal name is required.", HttpStatus.BAD_REQUEST);
+        }
+
+        // Bharat Information PAN Details v1 (or existing provider); failure/name-mismatch never becomes VERIFIED.
+        // Provider contract: implementations return valid non-null results + translate expected provider failures inside integration.
+        PanVerificationResult panResult = panVerificationProvider.verifyPan(pan, fullName);
 
         // Aadhaar: format check; NOT persisted full; masked; NO fabricated UIDAI verification
         if (request.aadhaarNumber() != null && !request.aadhaarNumber().isBlank()
@@ -109,14 +121,53 @@ public class SignatoryKycService {
                 });
 
         s.setDirector(director);
-        s.setFullName(request.fullName().trim());
+        s.setFullName(fullName);
         s.setDesignation(request.designation().trim());
         s.setEmail(request.email().trim().toLowerCase());
         s.setMobileNumber(MobileNumberNormalizer.normalize(request.mobileNumber()));
-        s.setPanNumberEncrypted(panEncryptionService.encrypt(pan));   // encrypted; not plaintext
-        s.setPanVerificationStatus(panResult.status() == VerificationState.VERIFIED ? VerificationState.VERIFIED : panResult.status());
-        s.setPanVerifiedName(panResult.panVerifiedName());
+
+        // Replace encrypted PAN + CLEAR every previous verification result. A new value is VERIFIED only by THIS result.
+        s.setPanNumberEncrypted(panEncryptionService.encrypt(pan));   // AES encrypted; plaintext PAN not persisted/returned
+        s.setPanVerificationStatus(VerificationState.NOT_STARTED);
+        s.setPanVerifiedName(null);
+        s.setNameDiscrepancy(false);
+        s.setPanProviderRequestId(null);
+        s.setPanProviderResponseId(null);
+        s.setPanVerifiedAt(null);
+        s.setPanProviderType(null);
+        s.setVerifiedAt(null);                                        // clear stale overall KYC timestamp
+
+        // Provider-neutral result -> existing onboarding verification enum; values/names + persisted output unchanged.
+        VerificationState panStatus = panResult.status() == null
+                ? VerificationState.FAILED
+                : VerificationState.valueOf(panResult.status().name());
+        boolean providerReturnedSuccessfulPan = panStatus == VerificationState.VERIFIED
+                || panStatus == VerificationState.NAME_MISMATCH;
+        String providerHolderName = panResult.panVerifiedName();
+
+        if (providerReturnedSuccessfulPan) {
+            if (providerHolderName == null || providerHolderName.isBlank()) {
+                panStatus = VerificationState.FAILED;
+            } else {
+                boolean match = nameMatch(fullName, providerHolderName);
+                panStatus = match ? VerificationState.VERIFIED : VerificationState.NAME_MISMATCH;
+                // provider fullname returned but not matching => NAME_MISMATCH; provider rejected PAN => FAILED in provider.
+            }
+        }
+
+        boolean nameDiscrepancy = panStatus == VerificationState.NAME_MISMATCH;
+        boolean verifiedProviderResult = panStatus == VerificationState.VERIFIED || panStatus == VerificationState.NAME_MISMATCH;
+
+        s.setPanVerificationStatus(panStatus);                         // PENDING / VERIFIED / NAME_MISMATCH / FAILED / ...
+        s.setPanVerifiedName(verifiedProviderResult ? providerHolderName.trim() : null);
         s.setNameDiscrepancy(nameDiscrepancy);
+        s.setPanProviderRequestId(panResult.providerRequestId());
+        s.setPanProviderResponseId(panResult.providerResponseId());
+        s.setPanVerifiedAt(verifiedProviderResult
+                ? (panResult.verifiedAt() != null ? panResult.verifiedAt() : Instant.now())
+                : null);
+        s.setPanProviderType(panResult.panType());
+
         s.setAadhaarMasked(aadhaarMasked);                            // not full Aadhaar
         s.setAadhaarReference(null);                                  // no provider reference; not fabricated
         // NO fabricated UIDAI verification; honest UNAVAILABLE
@@ -139,10 +190,14 @@ public class SignatoryKycService {
     /** Re-evaluate KYC + Step5 completion (all 4 docs + identity + PAN/Aadhaar honest status). */
     @Transactional
     public void refreshKycAndProgress(MerchantOnboarding app, MerchantOnboardingSignatory s) {
-        boolean fourDocs = hasAllFourDocuments(app.getId());
-        s.setKycStatus(isKycComplete(s, fourDocs) ? VerificationState.VERIFIED : VerificationState.PENDING);
-        if (isKycComplete(s, fourDocs)) {
+        boolean fourDocs = hasAllFourDocuments(app.getId(), s.getId());
+        boolean kycVerified = isKycComplete(s, fourDocs);
+        s.setKycStatus(kycVerified ? VerificationState.VERIFIED : VerificationState.PENDING);
+        if (kycVerified) {
             s.setVerifiedAt(Instant.now());
+        } else {
+            // A document deletion or a later status change can invalidate a previously complete KYC.
+            s.setVerifiedAt(null);
         }
         signatoryRepository.save(s);
 
@@ -181,15 +236,15 @@ public class SignatoryKycService {
         signatoryRepository.findByOnboarding_Id(app.getId()).ifPresent(s -> refreshKycAndProgress(app, s));
     }
 
-    private boolean hasAllFourDocuments(Long onboardingId) {
-        List<MerchantOnboardingDocument> docs = documentRepository.findByOnboarding_Id(onboardingId).stream()
-                .filter(d -> d.getUploadStatus() == DocumentUploadStatus.UPLOADED).toList();
-        return java.util.Arrays.stream(DocumentType.SIGNATORY_KYC_TYPES)   // Step5 only; KYB types do not affect Step5
-                .allMatch(t -> docs.stream().anyMatch(d -> d.getDocumentType().equals(t.name())));
+    private boolean hasAllFourDocuments(Long onboardingId, Long signatoryId) {
+        List<MerchantOnboardingDocument> docs = documentRepository.findByOnboarding_Id(onboardingId);
+        return SignatoryDocumentPolicy.hasAllRequiredSignatoryDocuments(docs, signatoryId);
     }
 
     private boolean isKycComplete(MerchantOnboardingSignatory s, boolean fourDocs) {
-        return fourDocs && baseComplete(s);
+        // Aggregate KYC is VERIFIED only on genuine PAN success. Aadhaar remains optional
+        // under the existing Step 5 form policy; document uploads are completeness only.
+        return fourDocs && baseComplete(s) && s.getPanVerificationStatus() == VerificationState.VERIFIED;
     }
 
     private boolean isStep5Complete(MerchantOnboardingSignatory s, boolean fourDocs) {
@@ -207,6 +262,16 @@ public class SignatoryKycService {
     }
 
     private static boolean notBlank(String s) { return s != null && !s.isBlank(); }
+
+    /** Strict normalization only: trim + case folding + collapsed whitespace; no fuzzy or material-name relaxation. */
+    private static boolean nameMatch(String merchantName, String providerName) {
+        if (merchantName == null || providerName == null) return false;
+        return normalizeName(merchantName).equals(normalizeName(providerName));
+    }
+
+    private static String normalizeName(String value) {
+        return value.trim().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
+    }
 
     private MerchantOnboarding findEditable(String onboardingReference) {
         MerchantOnboarding app = onboardingRepository.findByOnboardingReferenceForUpdate(onboardingReference)

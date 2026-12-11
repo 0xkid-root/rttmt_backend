@@ -7,6 +7,7 @@ import org.springframework.core.io.Resource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -50,6 +51,17 @@ public class DocumentController {
     public ResponseEntity<ApiResponse<DocumentResponse>> getMetadata(
             @PathVariable("onboardingReference") String onboardingReference, @PathVariable("documentId") Long documentId) {
         return ResponseEntity.ok(ApiResponse.success(service.getMetadata(onboardingReference, documentId)));
+    }
+
+    /**
+     * Delete one document belonging to this onboarding. The ImageKit file is removed
+     * first and the database row only afterwards; Step 5 completion is recalculated.
+     */
+    @DeleteMapping("/{documentId}")
+    public ResponseEntity<ApiResponse<Void>> delete(
+            @PathVariable("onboardingReference") String onboardingReference, @PathVariable("documentId") Long documentId) {
+        service.delete(onboardingReference, documentId);
+        return ResponseEntity.ok(ApiResponse.<Void>success("Document deleted successfully", null));
     }
 
     /** Private preview/download through backend (same-app association); not a permanent public URL. */

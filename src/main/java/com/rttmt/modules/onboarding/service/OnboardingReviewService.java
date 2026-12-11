@@ -5,6 +5,7 @@ import com.rttmt.modules.document.entity.MerchantOnboardingDocument;
 import com.rttmt.modules.document.enums.DocumentType;
 import com.rttmt.modules.document.enums.DocumentUploadStatus;
 import com.rttmt.modules.document.repository.MerchantOnboardingDocumentRepository;
+import com.rttmt.modules.document.validation.SignatoryDocumentPolicy;
 import com.rttmt.modules.onboarding.OnboardingSteps;
 import com.rttmt.modules.onboarding.dto.request.SubmitRequest;
 import com.rttmt.modules.onboarding.dto.response.ReviewResponse;
@@ -18,6 +19,7 @@ import com.rttmt.modules.onboarding.entity.MerchantOnboardingStepProgress;
 import com.rttmt.modules.onboarding.entity.MerchantOnboardingUBO;
 import com.rttmt.modules.onboarding.enums.OnboardingStatus;
 import com.rttmt.modules.onboarding.enums.OnboardingStepStatus;
+import com.rttmt.modules.onboarding.enums.BusinessEntityType;
 import com.rttmt.modules.onboarding.enums.VerificationState;
 import com.rttmt.modules.onboarding.repository.MerchantOnboardingDetailsRepository;
 import com.rttmt.modules.onboarding.repository.MerchantOnboardingRepository;
@@ -25,6 +27,7 @@ import com.rttmt.modules.onboarding.repository.MerchantOnboardingStepProgressRep
 import com.rttmt.modules.onboarding.repository.MerchantOnboardingSignatoryRepository;
 import com.rttmt.modules.onboarding.repository.MerchantOnboardingUBORepository;
 import com.rttmt.modules.onboarding.bank.BankAccountMasking;
+import com.rttmt.modules.onboarding.service.kyb.KybDocumentRequirements;
 import com.rttmt.modules.onboarding.service.validation.PanMasking;
 import com.rttmt.shared.exception.BusinessException;
 import com.rttmt.shared.exception.ResourceNotFoundException;
@@ -62,7 +65,6 @@ public class OnboardingReviewService {
     public static final String MISSING_DECLARATION = "MISSING_DECLARATION";
     public static final String SIGNATORY_INCONSISTENT = "SIGNATORY_INCONSISTENT";
 
-    private static final String SIMULATED = VerificationState.SIMULATED.name();
     private static final List<String> STEP_LABELS = List.of(
             "Account & Security Credentials", "Commercial Profile & Forecasts", "Entity Legal Details & Address",
             "Business Address", "Signatory KYC", "Corporate KYB", "Settlement Account", "Compliance & Policies", "Statutory Final Declarations");
@@ -198,15 +200,16 @@ public class OnboardingReviewService {
                 || d.getAverageTransactionValue() == null)
             m.add(missing(2, "Business profile is incomplete"));
         if (!stepCompleted(progress, 3) || d == null || isBlank(d.getLegalEntityName()) || d.getEntityType() == null
-                || d.getCompanyPanEncrypted() == null || isBlank(d.getCinNumber()))
+                || d.getCompanyPanEncrypted() == null
+                || (d.getEntityType().isCinRequired() && isBlank(d.getCinNumber())))
             m.add(missing(3, "Company details are incomplete"));
         if (!stepCompleted(progress, 4) || d == null || d.getRegisteredAddress() == null || !addressOk(d.getRegisteredAddress())
                 || d.getOperatingAddress() == null || !addressOk(d.getOperatingAddress()))
             m.add(missing(4, "Business address is incomplete"));
         if (!stepCompleted(progress, 5) || s == null || isBlank(s.getFullName()) || isBlank(s.getDesignation())
-                || s.getPanNumberEncrypted() == null || !kycDocsPresent(docs) || s.getKycStatus() == VerificationState.FAILED)
+                || s.getPanNumberEncrypted() == null || !kycDocsPresent(docs, s.getId()) || s.getKycStatus() == VerificationState.FAILED)
             m.add(missing(5, "Signatory KYC documents are incomplete"));
-        if (!stepCompleted(progress, 6) || d == null || !kybDocsPresent(docs) || !uboSatisfied(app, d, ubos))
+        if (!stepCompleted(progress, 6) || d == null || !kybDocsPresent(docs, d) || !uboSatisfied(app, d, ubos))
             m.add(missing(6, "KYB documents / UBO declaration are incomplete"));
         if (!stepCompleted(progress, 7) || d == null || d.getBankDetails() == null || !bankOk(d.getBankDetails()))
             m.add(missing(7, "Settlement bank details are incomplete"));
@@ -241,12 +244,29 @@ public class OnboardingReviewService {
         List<ReviewResponse.UboReview> uboReviews = ubos.stream().map(u -> new ReviewResponse.UboReview(
                 u.getId(), u.getFullName(), PanMasking.MASKED, u.getOwnershipPercentage(), u.isPep(), u.getDirector() != null ? u.getDirector().getId() : null)).toList();
         List<DocumentResponse> kycDocs = docs.stream().filter(x -> Arrays.stream(DocumentType.SIGNATORY_KYC_TYPES).anyMatch(t -> t.name().equals(x.getDocumentType()))).map(DocumentResponse::from).toList();
-        List<DocumentResponse> kybDocs = docs.stream().filter(x -> Arrays.stream(DocumentType.KYB_TYPES).anyMatch(t -> t.name().equals(x.getDocumentType()))).map(DocumentResponse::from).toList();
+        java.util.Set<DocumentType> allowedKyb = (d != null && d.getEntityType() != null)
+                ? KybDocumentRequirements.allowedDocuments(d.getEntityType()) : java.util.Set.of();
+        List<DocumentResponse> kybDocs = docs.stream().filter(x -> {
+            DocumentType t = DocumentType.from(x.getDocumentType());
+            if (t == null || !t.isKyb()) return false;
+            return allowedKyb.isEmpty() || allowedKyb.contains(t);
+        }).map(DocumentResponse::from).toList();
 
         String panDocName = docs.stream().filter(x -> DocumentType.SIGNATORY_PAN.name().equals(x.getDocumentType()))
                 .map(MerchantOnboardingDocument::getOriginalFilename).findFirst().orElse(null); // metadata only; no path
 
         BankDetails bank = d != null ? d.getBankDetails() : null;
+
+        BusinessEntityType entityType = d != null ? d.getEntityType() : null;
+        boolean gstRegistered = d != null && d.getGstin() != null && !d.getGstin().isBlank();
+        List<ReviewResponse.DocumentRequirementReview> kybRequirements =
+                KybDocumentRequirements.forEntity(entityType).stream()
+                        .map(r -> new ReviewResponse.DocumentRequirementReview(
+                                r.type().name(), KybDocumentRequirements.label(r.type()),
+                                r.isRequired(gstRegistered), has(docs, r.type())))
+                        .toList();
+        boolean companySpecificDocumentFlagsApplicable =
+                entityType == BusinessEntityType.PRIVATE_LIMITED || entityType == BusinessEntityType.PUBLIC_LIMITED;
 
         return new ReviewResponse.Sections(
                 new ReviewResponse.AccountVerificationReview(app.getEmail(), app.getMobile(), app.getEmailVerifiedAt() != null,
@@ -260,39 +280,59 @@ public class OnboardingReviewService {
                 d == null ? null : new ReviewResponse.BusinessAddressReview(d.getRegisteredAddress(), d.getOperatingAddress(), d.isOperatingAddressSame()),
                 s == null ? null : new ReviewResponse.SignatoryKycReview(s.getFullName(), s.getDesignation(), s.getKycStatus(),
                         s.getPanVerificationStatus(), s.getAadhaarVerificationStatus(),
-                        s.getPanNumberEncrypted() != null ? PanMasking.MASKED : null, s.getAadhaarMasked(), panDocName, kycDocsPresent(docs), kycDocs),
+                        s.getPanNumberEncrypted() != null ? PanMasking.MASKED : null, s.getAadhaarMasked(), panDocName, kycDocsPresent(docs, s == null ? null : s.getId()), kycDocs),
                 new ReviewResponse.KybDocumentsReview(VerificationState.UNAVAILABLE, has(docs, DocumentType.COMPANY_CERTIFICATE_OF_INCORPORATION),
                         has(docs, DocumentType.COMPANY_MOA_AOA), has(docs, DocumentType.BOARD_RESOLUTION_AUTHORIZED_SIGNATORY),
                         has(docs, DocumentType.COMPANY_PAN), has(docs, DocumentType.COMPANY_GST_REGISTRATION), kybDocs,
-                        new ReviewResponse.BeneficialOwnerSummary(ubos.size(), total, noSingle), ubos.size(), total, noSingle, uboReviews),
+                        new ReviewResponse.BeneficialOwnerSummary(ubos.size(), total, noSingle), ubos.size(), total, noSingle, uboReviews,
+                        entityType, companySpecificDocumentFlagsApplicable, kybRequirements),
                 bank == null ? null : new ReviewResponse.SettlementBankReview(bank.getBankName(), bank.getBankAccountType(),
                         BankAccountMasking.mask(bank.getBankAccountNumber()), bank.getBankIfsc(), bank.getBankBranchName(), // masked; no full
-                        bank.getBankVerificationStatus(), bank.getBankVerificationProvider(), bank.getBankVerificationReference(), bank.getBankVerifiedAt()), // honest SIMULATED
-                d == null ? null : new ReviewResponse.CompliancePoliciesReview(d.getPepStatus(), d.getTaxResidency(), d.getRefundPolicyUrl(),
-                        d.getTermsOfServiceUrl(), d.getPrivacyPolicyUrl(), d.getGrievanceEmail(), d.getGrievancePhone(), d.getFatcaCrsClassification(),
-                        d.isFatcaSelfCertificationConfirmed(), d.isRestrictedBusinessDeclaration(), d.isTransactionMonitoringConsent(),
-                        d.getComplianceVersion(), d.getConsentTimestamp(), false)); // no encrypted tax id; no external verification
+                        bank.getBankVerificationStatus(), bank.getBankVerificationProvider(), bank.getBankVerificationReference(), bank.getBankVerifiedAt()), // honest provider status
+                d == null ? null : new ReviewResponse.CompliancePoliciesReview(
+                        d.getPepStatus(), d.getPepDetails(), d.getPepStatus() == com.rttmt.modules.onboarding.enums.PepStatus.UNKNOWN,
+                        d.getPepDeclarationAt(),
+                        d.getTaxResidency(), d.getTaxResidencyCountry(),
+                        d.getForeignTaxIdNumberEncrypted() != null, maskEncrypted(d.getForeignTaxIdNumberEncrypted()),
+                        d.getRefundPolicyUrl(), d.getTermsOfServiceUrl(), d.getPrivacyPolicyUrl(),
+                        d.getGrievanceEmail(), d.getGrievancePhone(),
+                        d.getFatcaCrsClassification(),
+                        d.getFatcaCrsGiinOrTinEncrypted() != null, maskEncrypted(d.getFatcaCrsGiinOrTinEncrypted()),
+                        d.isFatcaSelfCertificationConfirmed(), d.getFatcaCertificationAt(), d.getFatcaPolicyVersion(),
+                        d.isRestrictedBusinessDeclaration(), d.getRestrictedBusinessDeclarationAt(), d.getRestrictedBusinessPolicyVersion(),
+                        d.isTransactionMonitoringConsent(), d.getTransactionMonitoringConsentAt(), d.getTransactionMonitoringPolicyVersion(),
+                        d.getComplianceVersion(), d.getConsentTimestamp(), false)); // masked only; no encrypted/plaintext tax ids; no external verification
     }
 
     // ----------------------------------------------------------- helpers
 
     private boolean uboSatisfied(MerchantOnboarding app, MerchantOnboardingDetails d, List<MerchantOnboardingUBO> ubos) {
+        if (d != null && d.getEntityType() == BusinessEntityType.SOLE_PROPRIETORSHIP) {
+            return true;   // UBO N/A; verified signatory represents the sole beneficial owner
+        }
         boolean noSingle = d != null && d.isNoSingleIndividualHoldsThreshold();
         return !ubos.isEmpty() || noSingle;   // existing Step6 semantics; not invented; total checked by Step6
     }
 
-    private boolean kybDocsPresent(List<MerchantOnboardingDocument> docs) {
-        return Arrays.stream(DocumentType.KYB_TYPES).allMatch(t -> has(docs, t));
+    /** Entity-specific Step6 document requirements (actual persisted entity type + GST state). */
+    private boolean kybDocsPresent(List<MerchantOnboardingDocument> docs, MerchantOnboardingDetails d) {
+        if (d == null || d.getEntityType() == null) {
+            return false;
+        }
+        boolean gstRegistered = d.getGstin() != null && !d.getGstin().isBlank();
+        java.util.Set<DocumentType> required = KybDocumentRequirements.requiredDocuments(d.getEntityType(), gstRegistered);
+        return !required.isEmpty() && required.stream().allMatch(t -> has(docs, t));
     }
-    private boolean kycDocsPresent(List<MerchantOnboardingDocument> docs) {
-        return Arrays.stream(DocumentType.SIGNATORY_KYC_TYPES).allMatch(t -> has(docs, t));
+    private boolean kycDocsPresent(List<MerchantOnboardingDocument> docs, Long signatoryId) {
+        return SignatoryDocumentPolicy.hasAllRequiredSignatoryDocuments(docs, signatoryId);
     }
     private boolean has(List<MerchantOnboardingDocument> docs, DocumentType t) {
         return docs.stream().anyMatch(x -> x.getUploadStatus() == DocumentUploadStatus.UPLOADED && t.name().equals(x.getDocumentType()));
     }
     private boolean bankOk(BankDetails b) {
         return !isBlank(b.getBankName()) && !isBlank(b.getBankAccountNumber()) && !isBlank(b.getBankIfsc())
-                && !isBlank(b.getBankAccountType()) && SIMULATED.equals(b.getBankVerificationStatus())   // honest SIMULATED; NOT VERIFIED
+                && !isBlank(b.getBankAccountType())
+                && VerificationState.isSuccessfulBankVerification(b.getBankVerificationStatus())   // VERIFIED or SIMULATED; not FAILED/PENDING/unknown
                 && !isBlank(b.getBankVerificationReference()) && b.getBankVerifiedAt() != null;
     }
     private boolean addressOk(Address a) { return !isBlank(a.getAddressLine()) && !isBlank(a.getCity()) && !isBlank(a.getState()) && !isBlank(a.getPinCode()); }
@@ -308,4 +348,9 @@ public class OnboardingReviewService {
     }
 
     private static boolean isBlank(String s) { return s == null || s.isBlank(); }
+
+    /** Presence-only representation; never decrypts or exposes the underlying sensitive value. */
+    private static String maskEncrypted(byte[] encrypted) {
+        return encrypted != null && encrypted.length > 0 ? "****" : null;
+    }
 }

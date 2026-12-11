@@ -62,19 +62,28 @@ public class SettlementBankService {
         this.clock = clock;
     }
 
-    @Transactional
+    /**
+     * Step-7 save/update + verification. Validate locally + confirmation; NO provider call on local invalid.
+     * CrimeScan Penny Drop called once explicitly per save/re-verify (no auto retry); no provider call from GET.
+     * Provider request receives ONLY account number + IFSC; holder name compared server-side vs returned `full_name`;
+     * confirmation NOT persisted/sent; bank name + account type retained; bank name NOT overwritten; branch prefilled
+     * only if currently blank from provider `ifsc_details.branch` when verified.
+     *
+     * <p>Verification result stored in `bank_*`; original provider address? none. Provider + merchant data separated.
+     */
+    @Transactional(noRollbackFor = BusinessException.class)
     public SettlementBankResponse saveSettlementBank(String onboardingReference, SettlementBankRequest request) {
         MerchantOnboarding app = findEditable(onboardingReference);
 
-        // temporary dev-only plaintext storage guard; production fails safe
+        // temporary dev-only plaintext storage guard; production fails safe (pre-existing; no encryption added)
         storageGuard.assertPlaintextStorageAllowed();
 
         String accountNumber = request.accountNumber().trim();          // never logged; masked in API
-        String holderName = request.accountHolderName().trim();          // need not match company; no ownership matching
+        String holderName = request.accountHolderName().trim();          // NOT changed; compared vs provider name; no company matching
         String ifsc = request.ifsc().trim().toUpperCase();
         BankAccountType accountType = BankAccountType.from(request.accountType());
 
-        // validation + server-side confirmation (not persisted)
+        // validation + server-side confirmation (not persisted); NO provider call if invalid
         BankAccountValidator.validateAccountNumber(accountNumber);
         BankAccountValidator.validateConfirmation(accountNumber, request.confirmAccountNumber());
         BankAccountValidator.validateIfsc(ifsc);
@@ -82,39 +91,86 @@ public class SettlementBankService {
         if (holderName.isBlank()) {
             throw new BusinessException("INVALID_ACCOUNT_HOLDER", "Account holder name is required.", HttpStatus.BAD_REQUEST);
         }
+        if (holderName.length() > 255) {
+            throw new BusinessException("INVALID_ACCOUNT_HOLDER", "Account holder name must not exceed 255 characters.", HttpStatus.BAD_REQUEST);
+        }
         String bankName = request.bankName().trim();
         if (bankName.isBlank()) {
             throw new BusinessException("INVALID_BANK_NAME", "Bank name is required.", HttpStatus.BAD_REQUEST);
         }
-
-        // honest SIMULATED verification; no live bank call
-        BankVerificationResult verification = bankVerificationProvider.verify(
-                new BankVerificationRequest(holderName, accountNumber, ifsc, bankName,
-                        request.branchName() == null ? null : request.branchName().trim(), accountType.name()));
-        if (verification.status() != VerificationState.SIMULATED) {     // Step7 requires SIMULATED; never fabricated VERIFIED
-            throw new BusinessException("BANK_VERIFICATION_FAILED", "Bank verification did not succeed.", HttpStatus.BAD_REQUEST);
+        if (bankName.length() > 255) {
+            throw new BusinessException("INVALID_BANK_NAME", "Bank name must not exceed 255 characters.", HttpStatus.BAD_REQUEST);
         }
+        String requestedBranchName = request.branchName() == null ? null : request.branchName().trim();
+
+        // provider verification (real CrimeScan Penny Drop injected); local validation passed
+        BankVerificationResult verification = bankVerificationProvider.verify(
+                new BankVerificationRequest(holderName, accountNumber, ifsc, bankName, requestedBranchName, accountType.name()));
 
         MerchantOnboardingDetails details = detailsRepository.findByOnboarding_Id(app.getId())
                 .orElseThrow(() -> new ResourceNotFoundException("Onboarding details", onboardingReference));
 
-        BankDetails bank = new BankDetails();
-        bank.setBankAccountHolderLegalName(holderName);
+        BankDetails bank = details.getBankDetails() != null ? details.getBankDetails() : new BankDetails();   // no duplicate record
+
+        // ---- current merchant-submitted Step-7 data saved; not unexpectedly overwritten; NOT confirmation ----
+        bank.setBankAccountHolderLegalName(holderName);   // preserve original submitted name; provider name separate
         bank.setBankAccountNumber(accountNumber);   // TEMPORARY dev-only PLAINTEXT; production forbidden; never logged; masked in API; confirmation NOT stored
         bank.setBankIfsc(ifsc);
-        bank.setBankName(bankName);
-        bank.setBankBranchName(request.branchName() == null ? null : request.branchName().trim());
-        bank.setBankAccountType(accountType.name());
-        bank.setBankVerificationStatus(verification.status().name());   // SIMULATED
-        bank.setBankVerificationProvider(verification.provider());      // SIMULATED
-        bank.setBankVerificationReference(verification.reference());    // unique reference
-        bank.setBankVerifiedAt(verification.verifiedAt() != null ? verification.verifiedAt() : clock.instant());
+        bank.setBankName(bankName);                 // NOT overwritten by provider `ifsc_details.bank`
+        bank.setBankBranchName(requestedBranchName); // merchant value preserved; provider branch fills only if blank when verified
+        bank.setBankAccountType(accountType.name()); // CURRENT | SAVINGS; provider can't change
+        bank.setBankVerificationAttemptedAt(clock.instant());   // RTTMT attempt timestamp (success + failure)
+
+        boolean verified = verification.status() == VerificationState.VERIFIED;   // SIMULATED != VERIFIED; FAILED != VERIFIED
+        bank.setBankVerificationStatus(verification.status() == VerificationState.UNAVAILABLE
+                ? VerificationState.UNAVAILABLE.name() : verified ? VerificationState.VERIFIED.name() : VerificationState.FAILED.name());
+        bank.setBankVerificationProvider(verification.provider() != null ? verification.provider() : "CRIMESCAN");
+
+        if (verified) {
+            // ---- verification SUCCESS metadata; only provider-returned + validated; not invented ----
+            bank.setBankVerificationReference(verification.reference());   // verify_id
+            bank.setBankVerifiedAt(verification.verifiedAt() != null ? verification.verifiedAt() : clock.instant()); // last SUCCESS; not advanced on failure
+            bank.setBankProviderBeneficiaryName(verification.providerBeneficiaryName());   // data.full_name; separate
+            bank.setBankNameMatch(verification.nameMatch());          // strict match; not converted
+            bank.setBankAccountExists(verification.accountExists());  // true (required); raw
+            bank.setBankTransactionId(verification.transactionId());
+            bank.setBankProviderTimestamp(verification.providerTimestamp());
+            bank.setBankProviderStatus(verification.providerStatus());
+            bank.setBankVerificationFailureReason(null);
+            // provider branch only fills blank; merchant value NOT overwritten
+            if ((bank.getBankBranchName() == null || bank.getBankBranchName().isBlank())
+                    && verification.providerBranch() != null && !verification.providerBranch().isBlank()) {
+                bank.setBankBranchName(verification.providerBranch().trim());
+            }
+        } else {
+            // ---- FAILED re-verification + provider failure + unavailable: no stale success + no unverified provider data ----
+            bank.setBankVerificationReference(null);   // clear stale verify_id
+            // `bank_verified_at` NOT advanced; remains timestamp of last SUCCESSFUL verification
+            bank.setBankProviderBeneficiaryName(null);
+            bank.setBankNameMatch(null);              // NOT converted to false; null
+            bank.setBankAccountExists(null);          // NOT converted to false; null (provider explicit false on failure not persisted as verified data)
+            bank.setBankTransactionId(null);
+            bank.setBankProviderTimestamp(null);
+            bank.setBankProviderStatus(verification.providerStatus());   // safe raw status if provided; NOT verified
+            String reason = verification.failureReason() != null ? verification.failureReason()
+                    : verification.status() == VerificationState.UNAVAILABLE ? "Bank verification provider is unavailable."
+                    : "Bank verification did not succeed.";
+            if (reason.length() > 500) reason = reason.substring(0, 500);
+            bank.setBankVerificationFailureReason(reason);   // safe; no secrets; no raw provider body
+        }
+
         details.setBankDetails(bank);
         detailsRepository.save(details);
 
-        recomputeStep7Progress(app);
+        if (verified) {
+            recomputeStep7Progress(app);   // only on verified; failed verification not marked complete
+            return SettlementBankResponse.from(bank);
+        }
 
-        return SettlementBankResponse.from(bank);
+        // persisted FAILED + verify_id attempt info WITHOUT rollback; return clear safe failure; not Step progression
+        String failureMessage = bank.getBankVerificationFailureReason() != null
+                ? bank.getBankVerificationFailureReason() : "Bank verification did not succeed.";
+        throw new BusinessException("BANK_VERIFICATION_FAILED", failureMessage, HttpStatus.BAD_REQUEST);
     }
 
     @Transactional(readOnly = true)

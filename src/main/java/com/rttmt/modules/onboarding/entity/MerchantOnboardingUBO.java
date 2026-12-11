@@ -49,6 +49,14 @@ public class MerchantOnboardingUBO extends AuditableEntity {
     @Column(name = "pan_number_encrypted", nullable = false, columnDefinition = "VARBINARY(512)")
     private byte[] panNumberEncrypted;
 
+    /**
+     * Deterministic keyed HMAC-SHA-256 fingerprint of the normalized PAN, used
+     * only for duplicate detection within an onboarding application. Never the
+     * plaintext; never returned; never logged.
+     */
+    @Column(name = "pan_fingerprint", length = 64)
+    private String panFingerprint;
+
     /** Ownership / holding % DECIMAL; 0..100. */
     @Column(name = "ownership_percentage", nullable = false, precision = 5, scale = 2)
     private BigDecimal ownershipPercentage;

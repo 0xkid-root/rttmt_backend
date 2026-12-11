@@ -16,15 +16,25 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+    /**
+     * Field names whose submitted values must never be echoed in validation
+     * error responses. Length/format checks still run; only the rejected value
+     * is omitted. Keep this list to sensitive identifiers/personal disclosures.
+     */
+    private static final Set<String> SENSITIVE_FIELDS = Set.of(
+            "foreignTaxIdNumber", "fatcaCrsGiinOrTin", "pepDetails");
 
     @ExceptionHandler(BaseException.class)
     public ResponseEntity<ApiResponse<Void>> handleBaseException(BaseException ex) {
@@ -40,7 +50,7 @@ public class GlobalExceptionHandler {
         for (FieldError error : ex.getBindingResult().getFieldErrors()) {
             fieldErrors.add(FieldErrorDetail.builder()
                     .field(error.getField())
-                    .rejectedValue(error.getRejectedValue())
+                    .rejectedValue(isSensitiveField(error.getField()) ? null : error.getRejectedValue())
                     .message(error.getDefaultMessage())
                     .build());
         }
@@ -58,11 +68,11 @@ public class GlobalExceptionHandler {
         List<FieldErrorDetail> fieldErrors = ex.getConstraintViolations().stream()
                 .map(v -> FieldErrorDetail.builder()
                         .field(v.getPropertyPath().toString())
-                        .rejectedValue(v.getInvalidValue())
+                        .rejectedValue(isSensitiveField(v.getPropertyPath().toString()) ? null : v.getInvalidValue())
                         .message(v.getMessage())
                         .build())
                 .toList();
-        log.warn("Constraint violation: {}", ex.getMessage());
+        log.warn("Constraint violation(s): {}", fieldErrors.size());
         return ResponseEntity
                 .status(HttpStatus.BAD_REQUEST)
                 .body(ApiResponse.failure(ErrorCode.VALIDATION_FAILED.getCode(), "Constraint validation failed", fieldErrors));
@@ -70,7 +80,9 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<ApiResponse<Void>> handleMalformedJson(HttpMessageNotReadableException ex) {
-        log.warn("Malformed HTTP request body: {}", ex.getMessage());
+        // Never log the parser message: it can contain fragments of the submitted body,
+        // including sensitive identifiers.
+        log.warn("Malformed HTTP request body rejected");
         return ResponseEntity
                 .status(HttpStatus.BAD_REQUEST)
                 .body(ApiResponse.failure(ErrorCode.MALFORMED_JSON.getCode(), "Malformed or unreadable JSON request body"));
@@ -90,6 +102,14 @@ public class GlobalExceptionHandler {
         return ResponseEntity
                 .status(HttpStatus.METHOD_NOT_ALLOWED)
                 .body(ApiResponse.failure("METHOD_NOT_ALLOWED", "Request method '" + ex.getMethod() + "' is not supported"));
+    }
+
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMaxUploadSize(MaxUploadSizeExceededException ex) {
+        log.warn("Uploaded file exceeds the configured multipart limit");
+        return ResponseEntity
+                .status(HttpStatus.PAYLOAD_TOO_LARGE)
+                .body(ApiResponse.failure("FILE_TOO_LARGE", "File exceeds the maximum allowed size of 5 MB."));
     }
 
     @ExceptionHandler(NoResourceFoundException.class)
@@ -114,6 +134,14 @@ public class GlobalExceptionHandler {
         return ResponseEntity
                 .status(HttpStatus.UNAUTHORIZED)
                 .body(ApiResponse.failure(ErrorCode.UNAUTHORIZED.getCode(), "Authentication failed: " + ex.getMessage()));
+    }
+
+    /** Matches exact field names and nested/aggregate paths that end with the sensitive field. */
+    private static boolean isSensitiveField(String field) {
+        if (field == null) return false;
+        int dot = field.lastIndexOf('.');
+        String leaf = dot >= 0 ? field.substring(dot + 1) : field;
+        return SENSITIVE_FIELDS.contains(leaf);
     }
 
     @ExceptionHandler(Exception.class)

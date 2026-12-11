@@ -1,9 +1,12 @@
 package com.rttmt.modules.onboarding.mobileotp.controller;
 
+import com.rttmt.modules.onboarding.auth.verification.VerificationChannel;
+import com.rttmt.modules.onboarding.auth.verification.VerificationGrantService;
 import com.rttmt.modules.onboarding.mobileotp.dto.request.SendMobileOtpRequest;
 import com.rttmt.modules.onboarding.mobileotp.dto.request.VerifyMobileOtpRequest;
 import com.rttmt.modules.onboarding.mobileotp.dto.response.MobileOtpSentResponse;
 import com.rttmt.modules.onboarding.mobileotp.dto.response.MobileOtpVerifiedResponse;
+import com.rttmt.modules.onboarding.mobileotp.service.MobileNumberNormalizer;
 import com.rttmt.modules.onboarding.mobileotp.service.MobileOtpService;
 import com.rttmt.shared.response.ApiResponse;
 import jakarta.servlet.http.HttpServletRequest;
@@ -29,9 +32,12 @@ import org.springframework.web.bind.annotation.RestController;
 public class MobileOtpController {
 
     private final MobileOtpService mobileOtpService;
+    private final VerificationGrantService verificationGrantService;
 
-    public MobileOtpController(MobileOtpService mobileOtpService) {
+    public MobileOtpController(MobileOtpService mobileOtpService,
+                               VerificationGrantService verificationGrantService) {
         this.mobileOtpService = mobileOtpService;
+        this.verificationGrantService = verificationGrantService;
     }
 
     @PostMapping("/send")
@@ -39,6 +45,9 @@ public class MobileOtpController {
             @Valid @RequestBody SendMobileOtpRequest request,
             HttpServletRequest httpRequest) {
         MobileOtpSentResponse response = mobileOtpService.sendOtp(request.mobileNumber(), clientIp(httpRequest));
+        // A new challenge resets the verification; any older unused proof is void.
+        verificationGrantService.invalidate(
+                VerificationChannel.MOBILE, MobileNumberNormalizer.normalize(request.mobileNumber()));
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 
@@ -46,9 +55,17 @@ public class MobileOtpController {
     public ResponseEntity<ApiResponse<MobileOtpVerifiedResponse>> verifyOtp(
             @Valid @RequestBody VerifyMobileOtpRequest request,
             HttpServletRequest httpRequest) {
+        // Validate the session BEFORE the OTP is consumed, so an invalid session
+        // never burns the challenge or its attempts.
+        verificationGrantService.requireActiveSession(request.verificationSession());
         MobileOtpVerifiedResponse response =
                 mobileOtpService.verifyOtp(request.mobileNumber(), request.otp(), clientIp(httpRequest));
-        return ResponseEntity.ok(ApiResponse.success(response));
+        String mobile = MobileNumberNormalizer.normalize(request.mobileNumber());
+        String grant = verificationGrantService.issue(
+                VerificationChannel.MOBILE, mobile, mobileOtpService.mobileVerifiedAt(mobile),
+                request.verificationSession());
+        return ResponseEntity.ok(ApiResponse.success(
+                new MobileOtpVerifiedResponse(response.verified(), response.message(), grant)));
     }
 
     private static String clientIp(HttpServletRequest request) {

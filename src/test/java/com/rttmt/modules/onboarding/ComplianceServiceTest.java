@@ -17,6 +17,7 @@ import com.rttmt.modules.onboarding.service.security.PanEncryptionService;
 import com.rttmt.shared.exception.BusinessException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -46,7 +47,7 @@ class ComplianceServiceTest {
         progressRepo = mock(MerchantOnboardingStepProgressRepository.class);
         panEncryption = mock(PanEncryptionService.class);
         service = new ComplianceService(onboardingRepo, detailsRepo, progressRepo, panEncryption,
-                Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC));
+                Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC), "2026.1");
 
         app = new MerchantOnboarding();
         app.setId(1L);
@@ -55,6 +56,13 @@ class ComplianceServiceTest {
         app.setCurrentStep(OnboardingSteps.COMPLIANCE_STEP);
         app.setCurrentStage(OnboardingSteps.stageForStep(OnboardingSteps.COMPLIANCE_STEP)); // 6
         app.setStepProgress(new ArrayList<>());
+        for (int step = 1; step < OnboardingSteps.COMPLIANCE_STEP; step++) {   // normal progression prerequisite
+            MerchantOnboardingStepProgress p = new MerchantOnboardingStepProgress();
+            p.setOnboarding(app);
+            p.setStepNumber(step);
+            p.setStepStatus(OnboardingStepStatus.COMPLETED);
+            app.getStepProgress().add(p);
+        }
 
         details = new MerchantOnboardingDetails();
         details.setOnboarding(app);
@@ -90,7 +98,7 @@ class ComplianceServiceTest {
         assertEquals(FatcaCrsClassification.NON_REPORTABLE, r.fatcaCrsClassification());
         assertTrue(r.fatcaSelfCertificationConfirmed());
         assertTrue(r.transactionMonitoringConsent());
-        assertEquals("v2.4-2026", r.complianceVersion());
+        assertEquals("2026.1", r.complianceVersion());        // backend-configured, not client-supplied
         assertNotNull(r.consentTimestamp());
         assertFalse(r.externallyVerified());                 // no external verification claimed
         assertEquals("COMPLETED", r.step8Status());
@@ -129,7 +137,7 @@ class ComplianceServiceTest {
         service.saveCompliance(app.getOnboardingReference(), valid());
         var r = service.getCompliance(app.getOnboardingReference());
         assertEquals("https://brand.com/privacy", r.privacyPolicyUrl());
-        assertEquals("v2.4-2026", r.complianceVersion());
+        assertEquals("2026.1", r.complianceVersion());
         assertEquals("COMPLETED", r.step8Status());
     }
 
@@ -247,6 +255,72 @@ class ComplianceServiceTest {
         app.setStatus(OnboardingStatus.SUBMITTED);
         assertEquals(OnboardingSteps.ONBOARDING_NOT_EDITABLE, assertThrows(BusinessException.class,
                 () -> service.saveCompliance(app.getOnboardingReference(), valid())).getErrorCode());
+    }
+
+    @Test
+    void unknownPepRequiresDetailsAndMarksEnhancedReview() {
+        var unknownNoDetails = pep(PepStatus.UNKNOWN, "  ");
+        assertEquals(ComplianceService.CONDITIONAL_FIELD_REQUIRED, assertThrows(BusinessException.class,
+                () -> service.saveCompliance(app.getOnboardingReference(), unknownNoDetails)).getErrorCode());
+
+        var r = service.saveCompliance(app.getOnboardingReference(), pep(PepStatus.UNKNOWN, "Under inquiry with compliance"));
+        assertEquals(PepStatus.UNKNOWN, r.pepStatus());
+        assertEquals("Under inquiry with compliance", r.pepDetails());
+        assertTrue(r.pepEnhancedReviewRequired());          // enhanced review indicated, not cleared
+        assertFalse(r.externallyVerified());                // never represented as verified
+        assertEquals("COMPLETED", r.step8Status());         // submission may continue; review required later
+    }
+
+    @Test
+    void serverPolicyVersionOverridesClientSuppliedValue() {
+        var r = service.saveCompliance(app.getOnboardingReference(), valid()); // valid() sends v2.4-2026
+        assertEquals("2026.1", r.complianceVersion());
+        assertEquals("2026.1", details.getComplianceVersion());
+        assertEquals("2026.1", details.getRestrictedBusinessPolicyVersion());
+        assertEquals("2026.1", details.getFatcaPolicyVersion());
+        assertEquals("2026.1", details.getTransactionMonitoringPolicyVersion());
+    }
+
+    @Test
+    void outOfOrderCompletionDoesNotAdvanceToStep9() {
+        // No prior steps completed; Step 8 itself is complete.
+        app.getStepProgress().clear();
+        var r = service.saveCompliance(app.getOnboardingReference(), valid());
+
+        assertEquals("COMPLETED", r.step8Status());
+        assertEquals(OnboardingSteps.COMPLIANCE_STEP, app.getCurrentStep());               // remains 8
+        assertEquals(OnboardingSteps.stageForStep(OnboardingSteps.COMPLIANCE_STEP), app.getCurrentStage());
+        assertEquals(OnboardingStatus.DRAFT, app.getStatus());
+    }
+
+    @Test
+    void incompleteStep8RecalculatesProgressBackToBoundary() {
+        app.setCurrentStep(OnboardingSteps.REVIEW_STEP);
+        app.setCurrentStage(OnboardingSteps.stageForStep(OnboardingSteps.REVIEW_STEP));
+        // details are empty -> Step 8 incomplete
+        ReflectionTestUtils.invokeMethod(service, "recomputeStep8Progress", app, details);
+
+        MerchantOnboardingStepProgress p = app.getStepProgress().stream()
+                .filter(x -> x.getStepNumber() == OnboardingSteps.COMPLIANCE_STEP).findFirst().orElseThrow();
+        assertEquals(OnboardingStepStatus.IN_PROGRESS, p.getStepStatus());
+        assertEquals(OnboardingSteps.COMPLIANCE_STEP, app.getCurrentStep());               // 9 -> 8
+        assertEquals(OnboardingSteps.stageForStep(OnboardingSteps.COMPLIANCE_STEP), app.getCurrentStage());
+    }
+
+    @Test
+    void overlongSensitiveIdsRejectedWithoutEcho() {
+        String tooLong = "x".repeat(101);
+        var badTax = tax(TaxResidencyStatus.OTHER, "United States", tooLong);
+        var taxEx = assertThrows(BusinessException.class, () -> service.saveCompliance(app.getOnboardingReference(), badTax));
+        assertEquals(ComplianceService.INVALID_FIELD_LENGTH, taxEx.getErrorCode());
+        assertFalse(taxEx.getMessage().contains(tooLong));   // no sensitive value in the message
+
+        var badGiin = new ComplianceRequest("https://b.com/r", "https://b.com/t", "https://b.com/p", "g@b.com", "9876543210",
+                true, PepStatus.NO, null, TaxResidencyStatus.INDIA_ONLY, null, null,
+                FatcaCrsClassification.REPORTABLE_US, tooLong, true, true, "v1");
+        var giinEx = assertThrows(BusinessException.class, () -> service.saveCompliance(app.getOnboardingReference(), badGiin));
+        assertEquals(ComplianceService.INVALID_FIELD_LENGTH, giinEx.getErrorCode());
+        assertFalse(giinEx.getMessage().contains(tooLong));
     }
 
     // helpers

@@ -44,6 +44,9 @@ public class CrimeScanProperties {
     /** GSTIN verification path. Env {@code CRIMESCAN_GSTIN_PATH}. */
     private String gstinPath = "/v1/api/gstin-verification";
 
+    /** Penny Drop bank verification path. Env {@code CRIMESCAN_BANK_VERIFICATION_PATH}. */
+    private String bankVerificationPath = "/v1/api/bank_verification_penny_drop";
+
     /** HTTP connect timeout. */
     private Duration connectTimeout = Duration.ofSeconds(5);
 
@@ -69,6 +72,10 @@ public class CrimeScanProperties {
     public String getGstinPath() { return gstinPath; }
 
     public void setGstinPath(String gstinPath) { this.gstinPath = gstinPath; }
+
+    public String getBankVerificationPath() { return bankVerificationPath; }
+
+    public void setBankVerificationPath(String bankVerificationPath) { this.bankVerificationPath = bankVerificationPath; }
 
     public String getCinPath() {
         return cinPath;

@@ -6,7 +6,9 @@ import java.time.Instant;
 
 /**
  * Step 7 response. Account number masked; full never returned. No
- * `confirmAccountNumber`. No plaintext leakage.
+ * `confirmAccountNumber`. No plaintext leakage. No credentials.
+ * Additive provider-verification fields nullable; nothing invented;
+ * `SIMULATED` != `VERIFIED`; name match + account existence not converted.
  */
 public record SettlementBankResponse(
         String accountHolderName,
@@ -15,11 +17,21 @@ public record SettlementBankResponse(
         String bankName,
         String branchName,
         String accountType,
-        String verificationStatus,   // SIMULATED
-        String verificationProvider, // SIMULATED
-        String verificationReference,
-        Instant verifiedAt
+        String verificationStatus,   // NOT_STARTED/VERIFIED/FAILED/UNAVAILABLE/SIMULATED...
+        String verificationProvider, // CRIMESCAN / SIMULATED...
+        String verificationReference,// provider verify_id; nullable
+        Instant verifiedAt,          // last successful verification; not advanced on failure
+        // ---- CrimeScan Penny Drop additive (no secrets; no full account) ----
+        String providerBeneficiaryName,   // data.full_name
+        Boolean nameMatch,                // strict match; null if can't compare; NOT false default
+        Boolean accountExists,            // data.account_exists; null if missing; NOT false default
+        String transactionId,             // provider transaction_id
+        Instant providerTimestamp,        // provider response timestamp
+        Instant verificationAttemptedAt,  // last attempt
+        String providerStatus,            // provider _response_data.status safe
+        String failureReason              // safe failure; no raw body/secrets
 ) {
+    /** Backward-compatible mapping helper shape retained internally; `from`. */
     public static SettlementBankResponse from(BankDetails b) {
         return new SettlementBankResponse(
                 b.getBankAccountHolderLegalName(),
@@ -31,7 +43,15 @@ public record SettlementBankResponse(
                 b.getBankVerificationStatus(),
                 b.getBankVerificationProvider(),
                 b.getBankVerificationReference(),
-                b.getBankVerifiedAt()
+                b.getBankVerifiedAt(),
+                b.getBankProviderBeneficiaryName(),
+                b.getBankNameMatch(),
+                b.getBankAccountExists(),
+                b.getBankTransactionId(),
+                b.getBankProviderTimestamp(),
+                b.getBankVerificationAttemptedAt(),
+                b.getBankProviderStatus(),
+                b.getBankVerificationFailureReason()
         );
     }
 }

@@ -12,10 +12,10 @@ import jakarta.validation.constraints.Size;
  */
 public record SignatoryRequest(
 
-        /** optional existing director (same onboarding). */
+        /** optional existing director (same onboarding); when selected, stored director supplies legal name + DIN. */
         Long directorId,
 
-        @NotBlank(message = "Full legal name is required")
+        /** required for non-director signatories; when directorId is selected, stored director name takes precedence. */
         @Size(max = 255)
         String fullName,
 

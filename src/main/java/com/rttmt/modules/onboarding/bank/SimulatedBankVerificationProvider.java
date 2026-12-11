@@ -1,8 +1,6 @@
 package com.rttmt.modules.onboarding.bank;
 
 import com.rttmt.modules.onboarding.enums.VerificationState;
-import org.springframework.stereotype.Component;
-
 import java.time.Clock;
 import java.time.Instant;
 import java.util.UUID;
@@ -13,7 +11,6 @@ import java.util.UUID;
  * bank API is called. Unique verification reference. No account number in
  * result; nothing sensitive logged.
  */
-@Component
 public class SimulatedBankVerificationProvider implements BankVerificationProvider {
 
     public static final String PROVIDER_NAME = "SIMULATED";

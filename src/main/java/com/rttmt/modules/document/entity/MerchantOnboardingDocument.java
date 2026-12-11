@@ -58,6 +58,10 @@ public class MerchantOnboardingDocument extends AuditableEntity {
     @Column(name = "storage_key", nullable = false, length = 500)
     private String storageKey;
 
+    /** Storage provider (`local`, `imagekit`); additive; existing local docs null -> local; no migration of existing. */
+    @Column(name = "storage_provider", length = 50)
+    private String storageProvider;
+
     @Column(name = "mime_type", length = 100)
     private String mimeType;
 

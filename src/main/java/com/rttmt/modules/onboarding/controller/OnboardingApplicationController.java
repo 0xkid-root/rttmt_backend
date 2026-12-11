@@ -6,6 +6,7 @@ import com.rttmt.modules.onboarding.service.application.OnboardingApplicationSer
 import com.rttmt.shared.response.ApiResponse;
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -25,8 +26,11 @@ public class OnboardingApplicationController {
     @PostMapping
     public ResponseEntity<ApiResponse<OnboardingApplicationResponse>> createApplication(
             @Valid @RequestBody CreateOnboardingRequest request,
-            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey) {
-        OnboardingApplicationResponse response = service.createApplication(request, idempotencyKey);
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            Authentication authentication) {
+        String merchantId = authentication == null ? null : authentication.getName();
+        OnboardingApplicationResponse response =
+                service.createApplication(request, idempotencyKey, merchantId);
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 }

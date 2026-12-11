@@ -18,5 +18,17 @@ public interface MerchantOnboardingRepository extends JpaRepository<MerchantOnbo
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT m FROM MerchantOnboarding m WHERE m.onboardingReference = :ref")
     Optional<MerchantOnboarding> findByOnboardingReferenceForUpdate(@Param("ref") String onboardingReference);
-}
 
+    /**
+     * Owner-scoped lookup. Returns empty for an unknown reference, a legacy
+     * unowned record, or a record owned by a different merchant so callers can
+     * present all three as {@code 404 Not Found} without disclosing existence.
+     */
+    Optional<MerchantOnboarding> findByOnboardingReferenceAndMerchantId(String onboardingReference, Long merchantId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT m FROM MerchantOnboarding m WHERE m.onboardingReference = :ref AND m.merchantId = :merchantId")
+    Optional<MerchantOnboarding> findByOnboardingReferenceAndMerchantIdForUpdate(
+            @Param("ref") String onboardingReference,
+            @Param("merchantId") Long merchantId);
+}

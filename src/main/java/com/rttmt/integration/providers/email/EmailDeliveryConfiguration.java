@@ -79,15 +79,6 @@ public class EmailDeliveryConfiguration {
                 .build();
     }
 
-    /**
-     * MSG91 Widget provider (Mobile OTP). Reuses existing {@link Msg91Properties};
-     * no separate config class. Not a Spring-managed OTP; merely HTTP communication.
-     */
-    @Bean
-    public com.rttmt.integration.providers.kyc.PanVerificationProvider panVerificationProvider() {
-        return new com.rttmt.integration.providers.kyc.UnavailablePanVerificationProvider();
-    }
-
     @Bean
     public com.rttmt.integration.msg91.Msg91WidgetProvider msg91WidgetProvider(
             Msg91Properties msg91Properties, ObjectMapper objectMapper) {

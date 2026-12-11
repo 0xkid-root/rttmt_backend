@@ -10,6 +10,7 @@ import com.rttmt.modules.onboarding.mobileotp.enums.MobileOtpStatus;
 import com.rttmt.modules.onboarding.mobileotp.repository.MobileOtpRepository;
 import com.rttmt.modules.onboarding.mobileotp.service.MobileOtpService;
 import com.rttmt.shared.exception.BusinessException;
+import com.rttmt.shared.security.OnboardingIdentityProperties;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -54,7 +55,8 @@ class MobileOtpServiceTest {
         lenient().when(transactionManager.getTransaction(any())).thenReturn(txnStatus);
         lenient().when(rateLimiter.tryConsume(anyString(), anyInt(), any())).thenReturn(true);
         service = new MobileOtpService(repository, widgetProvider, rateLimiter,
-                new EmailOtpProperties(), Clock.fixed(NOW, ZoneOffset.UTC), transactionManager);
+                new EmailOtpProperties(), new OnboardingIdentityProperties(),
+                Clock.fixed(NOW, ZoneOffset.UTC), transactionManager);
     }
 
     // ----------------------------------------------------------- send
@@ -141,6 +143,40 @@ class MobileOtpServiceTest {
         when(widgetProvider.sendOtp(MOBILE)).thenReturn(Msg91WidgetResult.failure("error", null));
         when(repository.findByMobileForUpdate(MOBILE)).thenReturn(Optional.empty());
         assertThatThrownBy(() -> service.sendOtp(MOBILE, null)).isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    @DisplayName("Send: verified but still fresh -> MOBILE_ALREADY_VERIFIED; no reset, no provider call")
+    void sendWhenVerifiedButFreshIsRejected() {
+        MobileOtp existing = pending();
+        existing.setOtpStatus(MobileOtpStatus.VERIFIED);
+        existing.setVerifiedAt(NOW.minusSeconds(60));
+        when(repository.findByMobileForUpdate(MOBILE)).thenReturn(Optional.of(existing));
+
+        assertThatThrownBy(() -> service.sendOtp(MOBILE, null))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(ex -> assertThat(((BusinessException) ex).getErrorCode())
+                        .isEqualTo("MOBILE_ALREADY_VERIFIED"));
+        assertThat(existing.getOtpStatus()).isEqualTo(MobileOtpStatus.VERIFIED);
+        verify(widgetProvider, never()).sendOtp(any());
+    }
+
+    @Test
+    @DisplayName("Send: stale verification permits re-verification and clears the old proof")
+    void sendWhenVerificationStaleAllowsReverification() {
+        MobileOtp existing = pending();
+        existing.setOtpStatus(MobileOtpStatus.VERIFIED);
+        existing.setVerifiedAt(NOW.minusSeconds(3600));
+        when(repository.findByMobileForUpdate(MOBILE)).thenReturn(Optional.of(existing));
+        when(widgetProvider.sendOtp(MOBILE)).thenReturn(Msg91WidgetResult.success("req-2"));
+
+        service.sendOtp(MOBILE, null);
+
+        assertThat(existing.getOtpStatus()).isEqualTo(MobileOtpStatus.PENDING);
+        assertThat(existing.getVerifiedAt()).isNull();     // old proof cannot become valid again
+        assertThat(existing.getReqId()).isEqualTo("req-2");
+        assertThat(existing.getAttempts()).isZero();
+        verify(widgetProvider).sendOtp(MOBILE);
     }
 
     // --------------------------------------------------------- verify

@@ -54,4 +54,24 @@ class DocumentValidatorTest {
         assertThat(DocumentValidator.detectSignature(JPEG, "jpg")).isEqualTo("jpeg");
         assertThat(DocumentValidator.detectSignature(WEBP, "webp")).isEqualTo("webp");
     }
+
+    @Test
+    @DisplayName("Size boundaries: 1 MB and exactly 5 MB accepted; 5 MB + 1 byte rejected")
+    void sizeBoundaries() {
+        byte[] oneMb = new byte[1024 * 1024];
+        System.arraycopy(PNG, 0, oneMb, 0, PNG.length);
+        byte[] fiveMb = new byte[5 * 1024 * 1024];
+        System.arraycopy(PNG, 0, fiveMb, 0, PNG.length);
+
+        assertThatNoException().isThrownBy(() ->
+                DocumentValidator.validate(new MockMultipartFile("file", "one.png", "image/png", oneMb), oneMb));
+        assertThatNoException().isThrownBy(() ->
+                DocumentValidator.validate(new MockMultipartFile("file", "five.png", "image/png", fiveMb), fiveMb));
+
+        byte[] tooBig = new byte[5 * 1024 * 1024 + 1];
+        System.arraycopy(PNG, 0, tooBig, 0, PNG.length);
+        assertThatThrownBy(() ->
+                DocumentValidator.validate(new MockMultipartFile("file", "big.png", "image/png", tooBig), tooBig))
+                .isInstanceOf(BusinessException.class);
+    }
 }

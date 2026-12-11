@@ -6,6 +6,7 @@ import com.rttmt.modules.document.enums.DocumentUploadStatus;
 import com.rttmt.modules.document.enums.DocumentVerificationStatus;
 import com.rttmt.modules.document.repository.MerchantOnboardingDocumentRepository;
 import com.rttmt.modules.onboarding.dto.request.SubmitRequest;
+import com.rttmt.modules.onboarding.dto.response.ReviewResponse;
 import com.rttmt.modules.onboarding.entity.Address;
 import com.rttmt.modules.onboarding.entity.BankDetails;
 import com.rttmt.modules.onboarding.entity.MerchantOnboarding;
@@ -28,6 +29,7 @@ import com.rttmt.modules.onboarding.repository.MerchantOnboardingStepProgressRep
 import com.rttmt.modules.onboarding.repository.MerchantOnboardingUBORepository;
 import com.rttmt.modules.onboarding.service.ComplianceService;
 import com.rttmt.modules.onboarding.service.OnboardingReviewService;
+import com.rttmt.modules.onboarding.service.security.PanEncryptionService;
 import com.rttmt.shared.exception.BusinessException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -37,6 +39,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 
@@ -98,12 +101,12 @@ class OnboardingReviewServiceTest {
         // Step8
         details.setRefundPolicyUrl("https://b.com/r"); details.setTermsOfServiceUrl("https://b.com/t"); details.setPrivacyPolicyUrl("https://b.com/p");
         details.setGrievanceEmail("g@b.com"); details.setGrievancePhone("9876543210");
-        details.setRestrictedBusinessDeclaration(true); details.setRestrictedBusinessDeclarationAt(Instant.now()); details.setRestrictedBusinessPolicyVersion("v1");
-        details.setPepStatus(PepStatus.NO); details.setTaxResidency(TaxResidencyStatus.INDIA_ONLY);
+        details.setRestrictedBusinessDeclaration(true); details.setRestrictedBusinessDeclarationAt(Instant.now()); details.setRestrictedBusinessPolicyVersion("2026.1");
+        details.setPepStatus(PepStatus.NO); details.setPepDeclarationAt(Instant.now()); details.setTaxResidency(TaxResidencyStatus.INDIA_ONLY);
         details.setFatcaCrsClassification(FatcaCrsClassification.NON_REPORTABLE); details.setFatcaSelfCertificationConfirmed(true);
-        details.setFatcaCertificationAt(Instant.now()); details.setFatcaPolicyVersion("v1"); details.setTransactionMonitoringConsent(true);
-        details.setTransactionMonitoringConsentAt(Instant.now()); details.setTransactionMonitoringPolicyVersion("v1");
-        details.setComplianceVersion("v2.4-2026"); details.setConsentTimestamp(Instant.now());
+        details.setFatcaCertificationAt(Instant.now()); details.setFatcaPolicyVersion("2026.1"); details.setTransactionMonitoringConsent(true);
+        details.setTransactionMonitoringConsentAt(Instant.now()); details.setTransactionMonitoringPolicyVersion("2026.1");
+        details.setComplianceVersion("2026.1"); details.setConsentTimestamp(Instant.now());
         // Step7
         BankDetails bank = new BankDetails(); bank.setBankName("HDFC"); bank.setBankAccountType("CURRENT"); bank.setBankAccountNumber("123456789012");
         bank.setBankIfsc("HDFC0001234"); bank.setBankVerificationStatus("SIMULATED"); bank.setBankVerificationProvider("SIMULATED");
@@ -111,9 +114,9 @@ class OnboardingReviewServiceTest {
         // Step6 no-single
         details.setNoSingleIndividualHoldsThreshold(false);
 
-        signatory = new MerchantOnboardingSignatory(); signatory.setOnboarding(app); signatory.setFullName("Aditya"); signatory.setDesignation("Director");
+        signatory = new MerchantOnboardingSignatory(); signatory.setId(7L); signatory.setOnboarding(app); signatory.setFullName("Aditya"); signatory.setDesignation("Director");
         signatory.setPanNumberEncrypted(new byte[]{9}); signatory.setPanVerificationStatus(VerificationState.UNAVAILABLE);
-        signatory.setAadhaarVerificationStatus(VerificationState.UNAVAILABLE); signatory.setKycStatus(VerificationState.VERIFIED); signatory.setMobileNumber("919876543210");
+        signatory.setAadhaarVerificationStatus(VerificationState.UNAVAILABLE); signatory.setKycStatus(VerificationState.PENDING); signatory.setMobileNumber("919876543210");
 
         when(onboardingRepo.findByOnboardingReference(any())).thenReturn(Optional.of(app));
         when(onboardingRepo.findByOnboardingReferenceForUpdate(any())).thenReturn(Optional.of(app));
@@ -133,8 +136,20 @@ class OnboardingReviewServiceTest {
         for (DocumentType t : DocumentType.KYB_TYPES) docs.add(doc(t.name(), "kyb_" + t + ".pdf"));
         return docs;
     }
+
+    /** Signatory KYC + only the documents required for an LLP (no company-specific docs). */
+    private List<MerchantOnboardingDocument> llpDocs() {
+        List<MerchantOnboardingDocument> docs = new ArrayList<>();
+        for (DocumentType t : DocumentType.SIGNATORY_KYC_TYPES) docs.add(doc(t.name(), "kyc_" + t + ".pdf"));
+        docs.add(doc(DocumentType.LLP_CERTIFICATE_OF_INCORPORATION.name(), "llp_coi.pdf"));
+        docs.add(doc(DocumentType.LLP_AGREEMENT.name(), "llp_agreement.pdf"));
+        docs.add(doc(DocumentType.LLP_AUTHORIZATION.name(), "llp_auth.pdf"));
+        docs.add(doc(DocumentType.LLP_PAN.name(), "llp_pan.pdf"));
+        return docs;
+    }
     private MerchantOnboardingDocument doc(String type, String name) {
         MerchantOnboardingDocument d = new MerchantOnboardingDocument(); d.setOnboarding(app); d.setDocumentType(type);
+        if (type.startsWith("SIGNATORY_")) d.setSignatory(signatory);
         d.setDocumentCategory(type.startsWith("COMPANY") || type.startsWith("BOARD") ? "KYB" : "KYC"); d.setOriginalFilename(name);
         d.setStorageKey("SECRET/storage/key/" + name); d.setMimeType("application/pdf"); d.setFileSize(10L);
         d.setUploadStatus(DocumentUploadStatus.UPLOADED); d.setVerificationStatus(DocumentVerificationStatus.UNAVAILABLE); d.setUploadedAt(Instant.now());
@@ -152,6 +167,7 @@ class OnboardingReviewServiceTest {
         assertEquals(OnboardingStatus.DRAFT, r.lifecycleStatus());
         assertEquals(OnboardingSteps.REVIEW_STEP, r.currentStep());
         assertTrue(r.completion().canSubmit());                       // steps1-8 complete + editable + signatory; not submitted
+        assertEquals(VerificationState.PENDING, r.sections().signatoryKyc().kycStatus()); // truthful aggregate; does not add a new submission blocker
         assertFalse(r.completion().missingItems().stream().anyMatch(m -> m.step() < 9));
         assertEquals(8, r.completion().completedSteps());             // step9 not complete on GET; no mutation
         assertFalse(r.finalDeclarations().declarationAccepted());     // not preselected/auto
@@ -194,7 +210,62 @@ class OnboardingReviewServiceTest {
         details.setForeignTaxIdNumberEncrypted(new byte[]{1});
         var r = service.getReview(app.getOnboardingReference());
         assertFalse(r.toString().contains("1,1")); // not expose encrypted
-        // foreign tax id not in response record
+        // presence-only masked representation is safe
+        assertTrue(r.sections().compliancePolicies().hasForeignTaxId());
+        assertEquals("****", r.sections().compliancePolicies().foreignTaxIdNumberMasked());
+    }
+
+    @Test
+    void reviewComplianceIncludesDetailsMaskedIdsAndDeclarationMetadata() {
+        details.setPepStatus(PepStatus.UNKNOWN);
+        details.setPepDetails("Under review by compliance");
+        details.setTaxResidency(TaxResidencyStatus.OTHER);
+        details.setTaxResidencyCountry("United States");
+        details.setForeignTaxIdNumberEncrypted(new byte[]{4, 5, 6});
+        details.setFatcaCrsClassification(FatcaCrsClassification.REPORTABLE_US);
+        details.setFatcaCrsGiinOrTinEncrypted(new byte[]{7, 8, 9});
+
+        var cp = service.getReview(app.getOnboardingReference()).sections().compliancePolicies();
+
+        assertEquals(PepStatus.UNKNOWN, cp.pepStatus());
+        assertEquals("Under review by compliance", cp.pepDetails());
+        assertTrue(cp.pepEnhancedReviewRequired());
+        assertNotNull(cp.pepDeclarationAt());
+        assertEquals(TaxResidencyStatus.OTHER, cp.taxResidency());
+        assertEquals("United States", cp.taxResidencyCountry());
+        assertTrue(cp.hasForeignTaxId());
+        assertEquals("****", cp.foreignTaxIdNumberMasked());
+        assertEquals(FatcaCrsClassification.REPORTABLE_US, cp.fatcaCrsClassification());
+        assertTrue(cp.hasFatcaCrsGiinOrTin());
+        assertEquals("****", cp.fatcaCrsGiinOrTinMasked());
+        assertTrue(cp.fatcaSelfCertificationConfirmed());
+        assertNotNull(cp.fatcaCertificationAt());
+        assertEquals("2026.1", cp.fatcaPolicyVersion());
+        assertTrue(cp.restrictedBusinessDeclaration());
+        assertNotNull(cp.restrictedBusinessDeclarationAt());
+        assertEquals("2026.1", cp.restrictedBusinessPolicyVersion());
+        assertEquals("2026.1", cp.transactionMonitoringPolicyVersion());
+        assertFalse(cp.externallyVerified());
+        // never expose encrypted bytes / plaintext identifiers
+        assertFalse(cp.toString().contains("4, 5, 6"));
+        assertFalse(cp.toString().contains("7, 8, 9"));
+    }
+
+    @Test
+    void pendingInquiryPepCanSubmitUsingRealComplianceCompleteness() {
+        details.setPepStatus(PepStatus.UNKNOWN);
+        details.setPepDetails("Pending enhanced compliance review");
+        ComplianceService realCompliance = new ComplianceService(
+                mock(MerchantOnboardingRepository.class), mock(MerchantOnboardingDetailsRepository.class),
+                mock(MerchantOnboardingStepProgressRepository.class), mock(PanEncryptionService.class),
+                Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC), "2026.1");
+        OnboardingReviewService realService = new OnboardingReviewService(onboardingRepo, detailsRepo, signatoryRepo,
+                uboRepo, docRepo, progressRepo, realCompliance, Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC));
+
+        var r = realService.submit(app.getOnboardingReference(), req(true, true));
+
+        assertEquals(OnboardingStatus.SUBMITTED, r.lifecycleStatus()); // submission may continue; review is required later
+        assertTrue(realService.getReview(app.getOnboardingReference()).sections().compliancePolicies().pepEnhancedReviewRequired());
     }
 
     // ---------- POST submit ----------
@@ -206,7 +277,7 @@ class OnboardingReviewServiceTest {
         assertTrue(r.declarationAccepted()); assertTrue(r.authorizedSignatoryConfirmation());
         assertNotNull(r.declarationAcceptedAt()); assertNotNull(r.authorizedSignatoryConfirmedAt()); // server Clock
         assertNotNull(r.submittedAt());
-        assertEquals("v2.4-2026", r.declarationPolicyVersion());                                     // derived; not client
+        assertEquals("2026.1", r.declarationPolicyVersion());                                        // authoritative persisted version
         assertEquals(OnboardingSteps.REVIEW_STEP, r.currentStep()); assertEquals(OnboardingSteps.stageForStep(9), r.currentStage());
         assertEquals(OnboardingStepStatus.COMPLETED, r.step9Status());
         assertEquals(OnboardingStatus.SUBMITTED, app.getStatus());                                   // SUBMITTED only after validation
@@ -214,6 +285,72 @@ class OnboardingReviewServiceTest {
         assertTrue(app.isDeclarationAccepted()); assertTrue(app.isAuthorizedSignatoryConfirmation());
         // legal entity name not accepted from client; derived
         verify(onboardingRepo).save(app);
+    }
+
+    @Test
+    void verifiedBankStatusAllowsSubmission() {
+        details.getBankDetails().setBankVerificationStatus(VerificationState.VERIFIED.name());   // real CrimeScan penny-drop success
+
+        var r = service.submit(app.getOnboardingReference(), req(true, true));
+
+        assertEquals(OnboardingStatus.SUBMITTED, r.lifecycleStatus());
+    }
+
+    @Test
+    void simulatedBankStatusRemainsSupported() {
+        details.getBankDetails().setBankVerificationStatus(VerificationState.SIMULATED.name()); // existing dev/simulated success
+
+        var r = service.submit(app.getOnboardingReference(), req(true, true));
+
+        assertEquals(OnboardingStatus.SUBMITTED, r.lifecycleStatus());
+    }
+
+    @Test
+    void failedPendingUnknownOrNullBankStatusesBlockSubmission() {
+        for (String status : Arrays.asList(
+                VerificationState.FAILED.name(), VerificationState.PENDING.name(), VerificationState.UNAVAILABLE.name(),
+                VerificationState.NOT_STARTED.name(), VerificationState.NAME_MISMATCH.name(), "SOMETHING_ELSE", null)) {
+            details.getBankDetails().setBankVerificationStatus(status);
+
+            assertEquals(OnboardingReviewService.SUBMISSION_INCOMPLETE, assertThrows(BusinessException.class,
+                    () -> service.submit(app.getOnboardingReference(), req(true, true))).getErrorCode(), "status=" + status);
+            assertFalse(service.getReview(app.getOnboardingReference()).completion().canSubmit(), "status=" + status);
+            assertTrue(service.getReview(app.getOnboardingReference()).completion().missingItems().stream()
+                    .anyMatch(m -> m.step() == 7), "status=" + status);
+        }
+    }
+
+    @Test
+    void llpReviewUsesEntitySpecificRequirementsInsteadOfCompanyFlags() {
+        details.setEntityType(BusinessEntityType.LLP);
+        when(docRepo.findByOnboarding_Id(1L)).thenReturn(llpDocs());
+
+        var kyb = service.getReview(app.getOnboardingReference()).sections().kybDocuments();
+
+        assertEquals(BusinessEntityType.LLP, kyb.entityType());
+        assertFalse(kyb.companySpecificDocumentFlagsApplicable());   // company booleans are not applicable
+        assertFalse(kyb.certificateOfIncorporation());
+        assertFalse(kyb.companyPan());
+        assertTrue(kyb.documentRequirements().stream()
+                .filter(ReviewResponse.DocumentRequirementReview::required)
+                .allMatch(ReviewResponse.DocumentRequirementReview::uploaded));
+        assertTrue(kyb.documentRequirements().stream().anyMatch(r ->
+                r.documentType().equals(DocumentType.LLP_CERTIFICATE_OF_INCORPORATION.name()) && r.required() && r.uploaded()));
+        assertTrue(kyb.documentRequirements().stream().noneMatch(r -> r.documentType().startsWith("COMPANY_") && r.required()));
+
+        // Step 6 completeness/submission rules unchanged and consistent with the entity matrix.
+        assertEquals(OnboardingStatus.SUBMITTED, service.submit(app.getOnboardingReference(), req(true, true)).lifecycleStatus());
+    }
+
+    @Test
+    void nonCorporateEntityWithoutCinCanSubmitAfterStep6Completes() {
+        details.setEntityType(BusinessEntityType.SOLE_PROPRIETORSHIP);
+        details.setCinNumber(null);                                  // optional for non-corporate entities
+        when(uboRepo.findByOnboarding_Id(1L)).thenReturn(List.of());  // UBO N/A for sole proprietorship
+
+        var r = service.submit(app.getOnboardingReference(), req(true, true));
+
+        assertEquals(OnboardingStatus.SUBMITTED, r.lifecycleStatus());
     }
 
     @Test

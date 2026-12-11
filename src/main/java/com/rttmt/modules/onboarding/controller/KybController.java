@@ -10,6 +10,7 @@ import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -87,7 +88,8 @@ public class KybController {
 
     public record UboRequest(
             Long directorId,
-            @NotBlank(message = "Full legal name is required") String fullName,
+            @NotBlank(message = "Full legal name is required")
+            @Size(max = 255, message = "Full legal name must not exceed 255 characters") String fullName,
             @NotBlank(message = "Personal PAN is required")
             @Pattern(regexp = "[A-Za-z]{5}[0-9]{4}[A-Za-z]", message = "PAN format is invalid") String personalPan,
             @NotNull(message = "Holding % is required")

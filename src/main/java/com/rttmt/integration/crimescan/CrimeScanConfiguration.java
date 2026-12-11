@@ -2,6 +2,7 @@ package com.rttmt.integration.crimescan;
 
 import com.rttmt.integration.providers.company.CompanyVerificationProvider;
 import com.rttmt.integration.providers.kyc.GstinVerificationProvider;
+import com.rttmt.modules.onboarding.bank.BankVerificationProvider;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -39,6 +40,13 @@ public class CrimeScanConfiguration {
                                                                ObjectMapper objectMapper) {
         RestClient restClient = buildRestClient(crimeScanProperties);
         return new CrimeScanGstinVerificationProvider(restClient, crimeScanProperties, objectMapper);
+    }
+
+    /** Separate CrimeScan Penny Drop bank verification provider; NOT mixed into CIN/GSTIN. */
+    @Bean
+    public BankVerificationProvider bankVerificationProvider(CrimeScanProperties crimeScanProperties,
+                                                           ObjectMapper objectMapper) {
+        return new CrimeScanBankVerificationProvider(buildRestClient(crimeScanProperties), crimeScanProperties, objectMapper);
     }
 
     @Bean

@@ -43,8 +43,14 @@ class SettlementBankServiceTest {
         MockEnvironment env = new MockEnvironment();
         env.setActiveProfiles("test");                 // local dev/testing profile; NOT production
         BankAccountStorageGuard guard = new BankAccountStorageGuard(env);
-        BankVerificationProvider provider = new SimulatedBankVerificationProvider(
-                Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC));
+        BankVerificationProvider provider = mock(BankVerificationProvider.class);
+        when(provider.providerName()).thenReturn("CRIMESCAN");
+        when(provider.verify(any())).thenAnswer(inv -> {
+            BankVerificationRequest r = inv.getArgument(0);
+            return new BankVerificationResult(VerificationState.VERIFIED, "CRIMESCAN", "CRIMESCAN-TEST-REF",
+                    Instant.parse("2026-01-01T00:00:00Z"), r.accountHolderName(), true, true,
+                    "TXN-TEST", Instant.parse("2026-01-01T00:00:00Z"), null, null, "success", null);
+        });
 
         service = new SettlementBankService(onboardingRepo, detailsRepo, progressRepo, provider, guard,
                 Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC));
@@ -75,12 +81,12 @@ class SettlementBankServiceTest {
     }
 
     @Test
-    void savesBankWithSimulatedVerificationAndAdvancesToStep8() {
+    void savesBankWithVerifiedVerificationAndAdvancesToStep8() {
         SettlementBankResponse r = service.saveSettlementBank(app.getOnboardingReference(), req("123456789012", "123456789012"));
 
-        // honest SIMULATED; unique reference; not VERIFIED
-        assertEquals(VerificationState.SIMULATED.name(), r.verificationStatus());
-        assertEquals("SIMULATED", r.verificationProvider());
+        // verified + unique reference
+        assertEquals(VerificationState.VERIFIED.name(), r.verificationStatus());
+        assertEquals("CRIMESCAN", r.verificationProvider());
         assertNotNull(r.verificationReference());
         // masked account number; full never returned
         assertEquals("****9012", r.accountNumberMasked());
@@ -90,7 +96,7 @@ class SettlementBankServiceTest {
 
         // plaintext stored only in dev/test; confirmation NOT stored
         assertEquals("123456789012", details.getBankDetails().getBankAccountNumber());
-        assertEquals(VerificationState.SIMULATED.name(), details.getBankDetails().getBankVerificationStatus());
+        assertEquals(VerificationState.VERIFIED.name(), details.getBankDetails().getBankVerificationStatus());
 
         MerchantOnboardingStepProgress p = app.getStepProgress().stream()
                 .filter(x -> x.getStepNumber() == OnboardingSteps.SETTLEMENT_BANK_STEP).findFirst().orElseThrow();

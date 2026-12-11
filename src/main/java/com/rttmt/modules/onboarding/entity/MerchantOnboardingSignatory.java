@@ -76,6 +76,43 @@ public class MerchantOnboardingSignatory extends AuditableEntity {
     @Column(name = "name_discrepancy", nullable = false)
     private boolean nameDiscrepancy = false;
 
+    /** Bharat Information PAN Details v1 correlation/metadata; no secrets; no raw provider response. */
+    @Column(name = "pan_provider_request_id", length = 64)
+    private String panProviderRequestId;   // meta.request_id
+    @Column(name = "pan_provider_response_id", length = 64)
+    private String panProviderResponseId;   // meta.response_id
+    @Column(name = "pan_verified_at")
+    private Instant panVerifiedAt;          // PAN verification attempt/result timestamp; separate from KYC verified_at
+    @Column(name = "pan_provider_type", length = 50)
+    private String panProviderType;         // data.pan_type if provided
+
+    /** Bharat DigiLocker result_id. Distinct from provider uniqueId + meta.response_id; no signed URL/raw response. */
+    @Column(name = "aadhaar_result_id", length = 255)
+    private String aadhaarResultId;
+
+    @Column(name = "aadhaar_provider_request_id", length = 64)
+    private String aadhaarProviderRequestId;   // meta.request_id
+    @Column(name = "aadhaar_provider_response_id", length = 64)
+    private String aadhaarProviderResponseId;   // meta.response_id; NOT result_id / uniqueId
+    @Column(name = "aadhaar_verified_at")
+    private Instant aadhaarVerifiedAt;          // verification check timestamp; null unless VERIFIED/NAME_MISMATCH
+
+    /** Short-lived encrypted DigiLocker authorization URL for response-loss recovery; NEVER returned raw storage; cleared after check/final + expiry. */
+    @Column(name = "aadhaar_digilocker_url_encrypted", columnDefinition = "VARBINARY(2048)")
+    private byte[] aadhaarDigilockerUrlEncrypted;
+    @Column(name = "aadhaar_digilocker_url_expires_at")
+    private Instant aadhaarDigilockerUrlExpiresAt;   // local recovery expiry; provider token expiry may be shorter
+
+    /** Atomic DigiLocker operation reservation; separate from VerificationState; no provider secrets. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "aadhaar_operation_state", nullable = false, length = 30)
+    private com.rttmt.modules.onboarding.enums.DigiLockerOperationState aadhaarOperationState =
+            com.rttmt.modules.onboarding.enums.DigiLockerOperationState.IDLE;
+    @Column(name = "aadhaar_operation_id", length = 64)
+    private String aadhaarOperationId;      // random reservation token; backend-only; NOT result_id/uniqueId/response_id
+    @Column(name = "aadhaar_operation_started_at")
+    private Instant aadhaarOperationStartedAt;
+
     /** Provider-returned; masked. NOT full Aadhaar. */
     @Column(name = "aadhaar_reference", length = 255)
     private String aadhaarReference;
