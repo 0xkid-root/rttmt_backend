@@ -14,13 +14,16 @@ import com.rttmt.modules.onboarding.identity.service.MerchantIdentityService;
 import com.rttmt.modules.onboarding.mobileotp.service.MobileNumberNormalizer;
 import com.rttmt.modules.onboarding.mobileotp.service.MobileOtpService;
 import com.rttmt.modules.onboarding.repository.MerchantOnboardingRepository;
+import com.rttmt.modules.onboarding.auth.service.OnboardingTokenService;
 import com.rttmt.shared.exception.BusinessException;
 import com.rttmt.shared.exception.ErrorCode;
+import com.rttmt.shared.security.OnboardingIdentityProperties;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.security.SecureRandom;
+import java.time.Clock;
 import java.time.Instant;
 
 /**
@@ -58,15 +61,21 @@ public class OnboardingApplicationService {
     private final EmailOtpService emailOtpService;
     private final MobileOtpService mobileOtpService;
     private final MerchantIdentityService merchantIdentityService;
+    private final OnboardingIdentityProperties identityProperties;
+    private final Clock clock;
 
     public OnboardingApplicationService(MerchantOnboardingRepository repository,
                                         EmailOtpService emailOtpService,
                                         MobileOtpService mobileOtpService,
-                                        MerchantIdentityService merchantIdentityService) {
+                                        MerchantIdentityService merchantIdentityService,
+                                        OnboardingIdentityProperties identityProperties,
+                                        Clock clock) {
         this.repository = repository;
         this.emailOtpService = emailOtpService;
         this.mobileOtpService = mobileOtpService;
         this.merchantIdentityService = merchantIdentityService;
+        this.identityProperties = identityProperties;
+        this.clock = clock;
     }
 
     @Transactional
@@ -119,9 +128,27 @@ public class OnboardingApplicationService {
 
         Instant emailVerifiedAt = emailOtpService.emailVerifiedAt(email);
         Instant mobileVerifiedAt = mobileOtpService.mobileVerifiedAt(mobile);
-        Instant now = Instant.now();
-        if (emailVerifiedAt == null) { emailVerifiedAt = now; }
-        if (mobileVerifiedAt == null) { mobileVerifiedAt = now; }
+        if (emailVerifiedAt == null) {
+            throw new BusinessException(EMAIL_NOT_VERIFIED, "Email has not been verified.", HttpStatus.BAD_REQUEST);
+        }
+        if (mobileVerifiedAt == null) {
+            throw new BusinessException(MOBILE_NOT_VERIFIED, "Mobile number has not been verified.", HttpStatus.BAD_REQUEST);
+        }
+
+        Instant now = clock.instant();
+        java.time.Duration verificationTtl = identityProperties.getVerificationTtl();
+        if (!emailVerifiedAt.plus(verificationTtl).isAfter(now)) {
+            throw new BusinessException(
+                    OnboardingTokenService.EMAIL_VERIFICATION_EXPIRED,
+                    "Email verification has expired. Please verify the email again.",
+                    HttpStatus.BAD_REQUEST);
+        }
+        if (!mobileVerifiedAt.plus(verificationTtl).isAfter(now)) {
+            throw new BusinessException(
+                    OnboardingTokenService.MOBILE_VERIFICATION_EXPIRED,
+                    "Mobile verification has expired. Please verify the mobile number again.",
+                    HttpStatus.BAD_REQUEST);
+        }
 
         // 5-10: create DRAFT + unique reference + verification timestamps + init step + progress
         MerchantOnboarding app = new MerchantOnboarding();

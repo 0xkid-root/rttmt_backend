@@ -60,14 +60,15 @@ Supporting application API used before Step 2:
 |---|---|---|---|
 | Create onboarding application and initialize steps | `POST` | `/api/v1/onboarding/applications` | Onboarding JWT required |
 
-There are **no HTTP endpoints** for:
+Step 2 master-data APIs:
 
-- Listing business categories
-- Listing subcategories
-- Listing monthly-volume tiers
-- Other Step 2 dropdown/master data
+| Operation | Method | URL | Auth |
+|---|---|---|---|
+| List business categories | `GET` | `/api/v1/master-data/business-categories` | Onboarding JWT required |
+| List subcategories for a category | `GET` | `/api/v1/master-data/business-categories/{categoryCode}/subcategories` | Onboarding JWT required |
+| List monthly transaction volumes | `GET` | `/api/v1/master-data/monthly-transaction-volumes` | Onboarding JWT required |
 
-The category and subcategory maps are hardcoded Java source data. `ExpectedMonthlyVolume` is a hardcoded Java enum.
+The category and subcategory maps remain in Java source data. `ExpectedMonthlyVolume` remains a Java enum. The new APIs expose the existing values; they do not add database tables or create new values.
 
 ## 3. Step 2 exact endpoint specifications
 
@@ -428,21 +429,107 @@ Relevant errors:
 
 ### 5.1 Business categories
 
-- **Status:** NOT IMPLEMENTED as an HTTP API.
-- Categories are hardcoded in `BusinessCategory`.
-- No database category table is used.
-- No public or authenticated category-list endpoint exists.
+**Endpoint**
+
+```http
+GET /api/v1/master-data/business-categories
+Authorization: Bearer {{accessToken}}
+```
+
+Categories come from `BusinessCategory.all()`. No database category table is used.
+
+Illustrative successful response:
+
+```json
+{
+  "success": true,
+  "message": "Operation completed successfully",
+  "data": [
+    {
+      "code": "SOFTWARE_TECHNOLOGY_SAAS",
+      "label": "Software & Technology (SaaS)"
+    },
+    {
+      "code": "ECOMMERCE_DIGITAL_RETAIL",
+      "label": "E-Commerce & Digital Retail"
+    }
+  ]
+}
+```
+
+The response contains all seven existing category enums.
 
 ### 5.2 Subcategories
 
-- **Status:** NOT IMPLEMENTED as an HTTP API.
-- Subcategories are hardcoded in `BusinessCategoryMapping`.
-- Category/subcategory combinations are validated by the Step 2 save service.
+**Endpoint**
+
+```http
+GET /api/v1/master-data/business-categories/{categoryCode}/subcategories
+Authorization: Bearer {{accessToken}}
+```
+
+Subcategories come from `BusinessCategoryMapping.subcategoriesFor(category)`. Exact existing text is returned in both `value` and `label`.
+
+Example for `FINANCIAL_SERVICES_FINTECH`:
+
+```json
+{
+  "success": true,
+  "message": "Operation completed successfully",
+  "data": [
+    {
+      "value": "Payment Intermediaries & Gateways",
+      "label": "Payment Intermediaries & Gateways"
+    },
+    {
+      "value": "Lending & Credit Platforms",
+      "label": "Lending & Credit Platforms"
+    }
+  ]
+}
+```
+
+An unknown or non-exact category code returns `400 INVALID_BUSINESS_CATEGORY`. The Step 2 PUT API continues to validate category/subcategory combinations.
 
 ### 5.3 Monthly-volume tiers
 
-- **Status:** NOT IMPLEMENTED as an HTTP API.
-- Values are hardcoded in `ExpectedMonthlyVolume`.
+**Endpoint**
+
+```http
+GET /api/v1/master-data/monthly-transaction-volumes
+Authorization: Bearer {{accessToken}}
+```
+
+Values come from `ExpectedMonthlyVolume.all()`.
+
+```json
+{
+  "success": true,
+  "message": "Operation completed successfully",
+  "data": [
+    {
+      "code": "TIER_1",
+      "label": "Under ₹1 Lakh / month"
+    },
+    {
+      "code": "TIER_2",
+      "label": "₹1 Lakh – ₹50 Lakhs / month"
+    },
+    {
+      "code": "TIER_3",
+      "label": "₹50 Lakhs – ₹2 Crores / month"
+    },
+    {
+      "code": "TIER_4",
+      "label": "₹2 Crores – ₹10 Crores / month"
+    },
+    {
+      "code": "TIER_5",
+      "label": "Above ₹10 Crores / month (Enterprise)"
+    }
+  ]
+}
+```
 
 ### 5.4 Other supporting/master APIs
 
@@ -489,6 +576,7 @@ Public endpoints:
 Protected onboarding endpoints:
 
 - `/api/v1/onboarding/**`
+- `/api/v1/master-data/**`
 - require authority `ONBOARDING_ACCESS`
 - require valid JWT, active merchant account, matching token version
 
@@ -1014,57 +1102,48 @@ If testing from Postman, use environment variables. Do not use real secrets or p
 
 ## 13. Backend implementation gaps and inconsistencies
 
-1. **No category master-data endpoints**
-   - `GET` category/subcategory APIs do not exist.
-   - Frontend must use enum/mapping values separately.
-
-2. **No monthly-volume master-data endpoint**
-   - `TIER_1`–`TIER_5` are hardcoded enum values.
-
-3. **Step 2 validation is full-object only**
+1. **Step 2 validation is full-object only**
    - The endpoint is `PUT`, not `PATCH`.
    - No partial save API exists.
    - The GET endpoint can return an empty/not-started profile, but the save endpoint requires all required fields.
 
-4. **Category/subcategory are hardcoded**
-   - This is consistent across `BusinessCategory` and `BusinessCategoryMapping`, but database-driven frontend dropdown support is missing.
+2. **Category/subcategory values remain hardcoded**
+   - `BusinessCategory` and `BusinessCategoryMapping` remain the source of truth.
+   - Database-driven category editing is not implemented.
+   - The master-data APIs expose these existing values read-only.
 
-5. **Application creation freshness gap**
-   - `/api/v1/onboarding/applications` checks only OTP status (`VERIFIED`) and identity contact match.
-   - It does not recheck the 15-minute verification freshness timestamps used by `/auth/onboarding/token`.
-   - This differs from the token service, which rejects stale email/mobile verifications.
+3. **Application creation freshness consistency**
+   - `/api/v1/onboarding/applications` now rechecks both OTP statuses and verification timestamps.
+   - It uses the same `rttmt.auth.onboarding.verification-ttl` property and 15-minute default as `/auth/onboarding/token`.
+   - Missing timestamps and expired email/mobile verifications are rejected before onboarding record creation.
 
-6. **Grant consumption occurs before final merchant account resolution**
+4. **Grant consumption occurs before final merchant account resolution**
    - Token issuance consumes both grants before `MerchantIdentityService.resolveOrCreate`.
    - Disabled accounts are resolved after consumption and may result in consumed grants plus `403`.
 
-7. **Email send IP and verification IP limit implementation**
+5. **Email send IP and verification IP limit implementation**
    - Email verification IP limiting uses the send rate-limiter and the send-limit exception code in the controller.
    - The response code may be `OTP_SEND_RATE_LIMIT_EXCEEDED` rather than a distinct verify code.
 
-8. **Mobile send already-verified behavior**
+6. **Mobile send already-verified behavior**
    - A fresh mobile verification (<15m) cannot be resent and returns `409 MOBILE_ALREADY_VERIFIED`.
    - After freshness expires, a new challenge can be issued.
 
-9. **Mobile provider resends**
+7. **Mobile provider resends**
    - The provider controls actual OTP delivery and reqId handling.
    - The backend replacement policy stores only the newest reqId.
 
-10. **Test inconsistency in existing validation tests**
+8. **Test inconsistency in existing validation tests**
    - Some tests use entity-style field names (`businessOperatingName`, `businessSubcategory`) rather than the actual contract names (`brandName`, `subCategory`) in invalid-body cases. Those tests still expect `400`, but do not prove the same field-name mapping for every validation case.
 
-11. **Stale service comment**
+9. **Stale service comment**
    - `BusinessProfileService` Javadoc says no ownership check exists. Actual runtime ownership is enforced by `OnboardingOwnershipInterceptor` and owner-scoped repository paths.
 
-12. **Partial/legacy rows**
+10. **Partial/legacy rows**
    - Legacy onboarding applications with `merchant_id=NULL` are intentionally inaccessible through merchant APIs and return `404`.
 
 ## 14. API missing/not implemented
 
-- Business-category list API: NOT IMPLEMENTED
-- Subcategory list API: NOT IMPLEMENTED
-- Monthly-volume tier list API: NOT IMPLEMENTED
-- Generic enum/dropdown/master-data API: NOT IMPLEMENTED
 - Step 2 partial-save/PATCH API: NOT IMPLEMENTED
 - Step 2 without JWT: NOT IMPLEMENTED; route requires JWT
 - Email/mobile OTP send/verify with access JWT: not required; public
@@ -1103,7 +1182,9 @@ Common HTTP statuses:
 - [x] Repeated PUT updates one record
 - [x] Step 2 progress and current step/stage updates exist
 - [x] Saved data can be retrieved
-- [ ] Category/subcategory/master-data HTTP endpoints are missing
+- [x] Business-category master-data HTTP endpoint exists
+- [x] Subcategory master-data HTTP endpoint exists
+- [x] Monthly-volume master-data HTTP endpoint exists
 - [ ] Partial-save/PATCH API is missing
 
 **Postman readiness:** Step 2 is ready for Postman testing once Step 1 creates a valid JWT and application, because both required Step 2 endpoints exist and field contracts are implemented.

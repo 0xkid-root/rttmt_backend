@@ -12,6 +12,7 @@ import com.rttmt.modules.onboarding.mobileotp.service.MobileOtpService;
 import com.rttmt.modules.onboarding.repository.MerchantOnboardingRepository;
 import com.rttmt.modules.onboarding.service.application.OnboardingApplicationService;
 import com.rttmt.shared.exception.BusinessException;
+import com.rttmt.shared.security.OnboardingIdentityProperties;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -21,12 +22,16 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.time.Instant;
+import java.time.Clock;
+import java.time.ZoneOffset;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -43,11 +48,17 @@ class OnboardingApplicationServiceTest {
 
     private OnboardingApplicationService service;
     private MerchantAccount account;
+    private OnboardingIdentityProperties identityProperties;
+    private Clock clock;
 
     @BeforeEach
     void setUp() {
+        clock = Clock.fixed(Instant.parse("2026-01-01T00:20:00Z"), ZoneOffset.UTC);
+        identityProperties = new OnboardingIdentityProperties();
+        identityProperties.setVerificationTtl(java.time.Duration.ofMinutes(15));
         service = new OnboardingApplicationService(
-                repository, emailOtpService, mobileOtpService, merchantIdentityService);
+                repository, emailOtpService, mobileOtpService, merchantIdentityService,
+                identityProperties, clock);
         account = new MerchantAccount();
         account.setId(1L);
         account.setEmail(EMAIL);
@@ -66,8 +77,8 @@ class OnboardingApplicationServiceTest {
         authenticatedMerchant();
         when(emailOtpService.isEmailVerified(EMAIL)).thenReturn(true);
         when(mobileOtpService.isMobileVerified(MOBILE)).thenReturn(true);
-        when(emailOtpService.emailVerifiedAt(EMAIL)).thenReturn(Instant.parse("2026-01-01T00:00:00Z"));
-        when(mobileOtpService.mobileVerifiedAt(MOBILE)).thenReturn(Instant.parse("2026-01-01T00:01:00Z"));
+        when(emailOtpService.emailVerifiedAt(EMAIL)).thenReturn(Instant.parse("2026-01-01T00:10:00Z"));
+        when(mobileOtpService.mobileVerifiedAt(MOBILE)).thenReturn(Instant.parse("2026-01-01T00:11:00Z"));
         when(repository.findByOnboardingReference(anyString())).thenReturn(Optional.empty());
         when(repository.save(any(MerchantOnboarding.class))).thenAnswer(inv -> inv.getArgument(0));
 
@@ -108,6 +119,74 @@ class OnboardingApplicationServiceTest {
                 new CreateOnboardingRequest(EMAIL, MOBILE), null, MERCHANT_ID))
                 .isInstanceOf(BusinessException.class)
                 .satisfies(ex -> assertThat(((BusinessException) ex).getErrorCode()).isEqualTo("MOBILE_NOT_VERIFIED"));
+        verify(repository, never()).save(any(MerchantOnboarding.class));
+    }
+
+    @Test
+    @DisplayName("Reject expired email verification")
+    void rejectExpiredEmailVerification() {
+        authenticatedMerchant();
+        when(emailOtpService.isEmailVerified(EMAIL)).thenReturn(true);
+        when(mobileOtpService.isMobileVerified(MOBILE)).thenReturn(true);
+        when(emailOtpService.emailVerifiedAt(EMAIL)).thenReturn(Instant.parse("2026-01-01T00:00:00Z"));
+        when(mobileOtpService.mobileVerifiedAt(MOBILE)).thenReturn(Instant.parse("2026-01-01T00:09:00Z"));
+
+        assertThatThrownBy(() -> service.createApplication(
+                new CreateOnboardingRequest(EMAIL, MOBILE), null, MERCHANT_ID))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(ex -> assertThat(((BusinessException) ex).getErrorCode())
+                        .isEqualTo("EMAIL_VERIFICATION_EXPIRED"));
+        verify(repository, never()).save(any(MerchantOnboarding.class));
+    }
+
+    @Test
+    @DisplayName("Reject expired mobile verification")
+    void rejectExpiredMobileVerification() {
+        authenticatedMerchant();
+        when(emailOtpService.isEmailVerified(EMAIL)).thenReturn(true);
+        when(mobileOtpService.isMobileVerified(MOBILE)).thenReturn(true);
+        when(emailOtpService.emailVerifiedAt(EMAIL)).thenReturn(Instant.parse("2026-01-01T00:09:00Z"));
+        when(mobileOtpService.mobileVerifiedAt(MOBILE)).thenReturn(Instant.parse("2026-01-01T00:00:00Z"));
+
+        assertThatThrownBy(() -> service.createApplication(
+                new CreateOnboardingRequest(EMAIL, MOBILE), null, MERCHANT_ID))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(ex -> assertThat(((BusinessException) ex).getErrorCode())
+                        .isEqualTo("MOBILE_VERIFICATION_EXPIRED"));
+        verify(repository, never()).save(any(MerchantOnboarding.class));
+    }
+
+    @Test
+    @DisplayName("Reject missing email verification timestamp")
+    void rejectMissingEmailTimestamp() {
+        authenticatedMerchant();
+        when(emailOtpService.isEmailVerified(EMAIL)).thenReturn(true);
+        when(mobileOtpService.isMobileVerified(MOBILE)).thenReturn(true);
+        when(emailOtpService.emailVerifiedAt(EMAIL)).thenReturn(null);
+
+        assertThatThrownBy(() -> service.createApplication(
+                new CreateOnboardingRequest(EMAIL, MOBILE), null, MERCHANT_ID))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(ex -> assertThat(((BusinessException) ex).getErrorCode())
+                        .isEqualTo("EMAIL_NOT_VERIFIED"));
+        verify(repository, never()).save(any(MerchantOnboarding.class));
+    }
+
+    @Test
+    @DisplayName("Reject missing mobile verification timestamp")
+    void rejectMissingMobileTimestamp() {
+        authenticatedMerchant();
+        when(emailOtpService.isEmailVerified(EMAIL)).thenReturn(true);
+        when(mobileOtpService.isMobileVerified(MOBILE)).thenReturn(true);
+        when(emailOtpService.emailVerifiedAt(EMAIL)).thenReturn(Instant.parse("2026-01-01T00:09:00Z"));
+        when(mobileOtpService.mobileVerifiedAt(MOBILE)).thenReturn(null);
+
+        assertThatThrownBy(() -> service.createApplication(
+                new CreateOnboardingRequest(EMAIL, MOBILE), null, MERCHANT_ID))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(ex -> assertThat(((BusinessException) ex).getErrorCode())
+                        .isEqualTo("MOBILE_NOT_VERIFIED"));
+        verify(repository, never()).save(any(MerchantOnboarding.class));
     }
 
     @Test

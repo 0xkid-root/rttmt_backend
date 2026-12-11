@@ -53,6 +53,8 @@ public class SecurityConfig {
                         .requestMatchers("/api/v1/auth/onboarding/**").permitAll()
                         .requestMatchers("/api/v1/public/**").permitAll()
                         .requestMatchers("/error").permitAll()
+                        .requestMatchers("/api/v1/master-data/**")
+                                .hasAuthority(OnboardingAuthorities.ONBOARDING_ACCESS)
                         .requestMatchers("/api/v1/onboarding/**")
                                 .hasAuthority(OnboardingAuthorities.ONBOARDING_ACCESS)
                         .anyRequest().authenticated()
