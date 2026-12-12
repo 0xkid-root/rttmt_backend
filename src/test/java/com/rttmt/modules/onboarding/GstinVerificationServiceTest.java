@@ -247,29 +247,45 @@ class GstinVerificationServiceTest {
         verify(gstinVerificationProvider, never()).verifyGstin(anyString());
     }
 
-    // ---------------- Point 1: submitted GSTIN must match saved `gstin`; `gstin` NOT overwritten ----------------
+    // ---------------- Direct verification before final PUT ----------------
 
     @Test
-    @DisplayName("1. Submitted GSTIN different from saved `gstin` rejected; no provider call; `gstin` NOT overwritten")
-    void submittedMustMatchSavedGstin() {
+    @DisplayName("Submitted GSTIN may differ before PUT and is persisted as pending verification")
+    void submittedGstinVerifiedBeforeSave() {
         MerchantOnboarding app = app(OnboardingStatus.DRAFT);
         MerchantOnboardingDetails d = details(app);              // saved `gstin` = GSTIN
         String other = "27AAVCA3496N1ZO";                        // different (format-valid) GSTIN
-        assertThatThrownBy(() -> service.verifyGstin(REF, other, auth(EMAIL)))
-                .isInstanceOf(BusinessException.class).hasMessageContaining("does not match");
-        verify(gstinVerificationProvider, never()).verifyGstin(anyString());
-        verify(detailsRepository, never()).save(any());
-        assertThat(d.getGstin()).isEqualTo(GSTIN);               // `gstin` NOT overwritten
+        when(gstinVerificationProvider.verifyGstin(other)).thenReturn(
+                new GstinVerificationResult(true, false, "CRIMESCAN", other,
+                        "pending-gst-verify-id", "VERIFIED", null, null));
+
+        var response = service.verifyGstin(REF, other, auth(EMAIL));
+
+        verify(gstinVerificationProvider).verifyGstin(other);
+        verify(detailsRepository).save(d);
+        assertThat(d.getGstin()).isEqualTo(other);
+        assertThat(d.getGstinVerifiedGstin()).isEqualTo(other);
+        assertThat(d.getGstinVerificationStatus()).isEqualTo(RegistryVerificationStatus.VERIFIED);
+        assertThat(response.gstin()).isEqualTo(other);
     }
 
     @Test
-    @DisplayName("1b. No saved GSTIN on record -> rejected; no provider call")
-    void noSavedGstin() {
+    @DisplayName("No existing details row is created/reused as one pending verification record")
+    void noExistingDetailsRow() {
         MerchantOnboarding app = app(OnboardingStatus.DRAFT);
-        MerchantOnboardingDetails d = details(app);
-        d.setGstin(null);
-        assertThatThrownBy(() -> service.verifyGstin(REF, GSTIN, auth(EMAIL))).isInstanceOf(BusinessException.class);
-        verify(gstinVerificationProvider, never()).verifyGstin(anyString());
+        when(detailsRepository.findByOnboarding_Id(1L)).thenReturn(Optional.empty());
+        when(gstinVerificationProvider.verifyGstin(GSTIN)).thenReturn(
+                new GstinVerificationResult(true, false, "CRIMESCAN", GSTIN,
+                        "gst-verify-id", "VERIFIED", null, null));
+
+        var response = service.verifyGstin(REF, GSTIN, auth(EMAIL));
+
+        verify(gstinVerificationProvider).verifyGstin(GSTIN);
+        verify(detailsRepository).save(any(MerchantOnboardingDetails.class));
+        assertThat(app.getDetails()).isNotNull();
+        assertThat(app.getDetails().getGstin()).isEqualTo(GSTIN);
+        assertThat(app.getDetails().getGstinVerifiedGstin()).isEqualTo(GSTIN);
+        assertThat(response.gstinVerificationStatus()).isEqualTo(RegistryVerificationStatus.VERIFIED);
     }
 
     @Test
@@ -281,7 +297,7 @@ class GstinVerificationServiceTest {
         when(gstinVerificationProvider.verifyGstin(GSTIN)).thenReturn(gstinSuccess());
         service.verifyGstin(REF, GSTIN, auth(EMAIL));
         verify(gstinVerificationProvider).verifyGstin(GSTIN);
-        assertThat(d.getGstin()).isEqualTo(GSTIN.toLowerCase()); // merchant `gstin` NOT overwritten
+        assertThat(d.getGstin()).isEqualTo(GSTIN);               // normalized merchant/pending GSTIN
         assertThat(d.getGstinVerifiedGstin()).isEqualTo(GSTIN);  // provider verified stored separately
     }
 
@@ -301,6 +317,36 @@ class GstinVerificationServiceTest {
         when(gstinVerificationProvider.verifyGstin(GSTIN)).thenReturn(gstinSuccess());
         service.verifyGstin(REF, GSTIN, auth(EMAIL));
         verify(gstinVerificationProvider).verifyGstin(GSTIN);
+    }
+
+    @Test
+    @DisplayName("Different onboarding references do not reuse or overwrite each other's GSTIN verification")
+    void verificationIsScopedToOnboardingReference() {
+        MerchantOnboarding first = app(OnboardingStatus.DRAFT);
+        MerchantOnboardingDetails firstDetails = details(first);
+
+        MerchantOnboarding second = new MerchantOnboarding();
+        second.setId(2L);
+        second.setOnboardingReference("RTTMT-ONB-OTHER");
+        second.setEmail(EMAIL);
+        second.setMobile("919999999999");
+        second.setStatus(OnboardingStatus.DRAFT);
+        MerchantOnboardingDetails secondDetails = new MerchantOnboardingDetails();
+        secondDetails.setOnboarding(second);
+
+        when(onboardingRepository.findByOnboardingReference("RTTMT-ONB-OTHER"))
+                .thenReturn(Optional.of(second));
+        when(onboardingRepository.findByOnboardingReferenceForUpdate("RTTMT-ONB-OTHER"))
+                .thenReturn(Optional.of(second));
+        when(detailsRepository.findByOnboarding_Id(2L)).thenReturn(Optional.of(secondDetails));
+        when(gstinVerificationProvider.verifyGstin(GSTIN)).thenReturn(gstinSuccess());
+
+        service.verifyGstin(REF, GSTIN, auth(EMAIL));
+        service.verifyGstin("RTTMT-ONB-OTHER", GSTIN, auth(EMAIL));
+
+        assertThat(firstDetails.getGstinVerifiedGstin()).isEqualTo(GSTIN);
+        assertThat(secondDetails.getGstinVerifiedGstin()).isEqualTo(GSTIN);
+        assertThat(firstDetails).isNotSameAs(secondDetails);
     }
 
     // ---------------- Point 3: goods_details + service_details incl empty arrays + nullable ----------------

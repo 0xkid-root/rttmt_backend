@@ -99,6 +99,72 @@ class CompanyDetailsServiceTest {
     }
 
     @Test
+    @DisplayName("PUT preserves pending GSTIN verification when final GSTIN matches")
+    void putPreservesMatchingGstinVerification() {
+        MerchantOnboarding app = app();
+        MerchantOnboardingDetails details = new MerchantOnboardingDetails();
+        details.setOnboarding(app);
+        details.setCinNumber(VALID_CIN);
+        details.setGstin("27AAACA7823K1Z5");
+        details.setGstinVerifiedGstin("27AAACA7823K1Z5");
+        details.setGstinVerificationStatus(com.rttmt.modules.onboarding.enums.RegistryVerificationStatus.VERIFIED);
+        details.setGstinVerificationReference("gst-verify-id");
+        details.setRegistryVerificationStatus(com.rttmt.modules.onboarding.enums.RegistryVerificationStatus.VERIFIED);
+        details.setRegistryVerificationReference("cin-verify-id");
+
+        when(onboardingRepository.findByOnboardingReferenceForUpdate(REF)).thenReturn(Optional.of(app));
+        when(detailsRepository.findByOnboarding_Id(1L)).thenReturn(Optional.of(details));
+
+        CompanyDetailsResponse response = service.saveCompanyDetails(REF, req());
+
+        assertThat(details.getGstinVerificationStatus())
+                .isEqualTo(com.rttmt.modules.onboarding.enums.RegistryVerificationStatus.VERIFIED);
+        assertThat(details.getGstinVerifiedGstin()).isEqualTo("27AAACA7823K1Z5");
+        assertThat(details.getGstinVerificationReference()).isEqualTo("gst-verify-id");
+        assertThat(details.getRegistryVerificationStatus())
+                .isEqualTo(com.rttmt.modules.onboarding.enums.RegistryVerificationStatus.VERIFIED);
+        assertThat(details.getRegistryVerificationReference()).isEqualTo("cin-verify-id");
+        assertThat(response.gstin()).isEqualTo("27AAACA7823K1Z5");
+    }
+
+    @Test
+    @DisplayName("PUT invalidates GSTIN verification when final GSTIN changes")
+    void putInvalidatesChangedGstinVerification() {
+        MerchantOnboarding app = app();
+        MerchantOnboardingDetails details = new MerchantOnboardingDetails();
+        details.setOnboarding(app);
+        details.setCinNumber(VALID_CIN);
+        details.setGstin("27AAACA7823K1Z5");
+        details.setGstinVerifiedGstin("27AAACA7823K1Z5");
+        details.setGstinVerificationStatus(com.rttmt.modules.onboarding.enums.RegistryVerificationStatus.VERIFIED);
+        details.setGstinVerificationReference("gst-verify-id");
+        details.setGstinVerifiedAt(java.time.Instant.parse("2026-01-01T00:00:00Z"));
+        details.setRegistryVerificationStatus(com.rttmt.modules.onboarding.enums.RegistryVerificationStatus.VERIFIED);
+        details.setRegistryVerificationReference("cin-verify-id");
+
+        when(onboardingRepository.findByOnboardingReferenceForUpdate(REF)).thenReturn(Optional.of(app));
+        when(detailsRepository.findByOnboarding_Id(1L)).thenReturn(Optional.of(details));
+
+        CompanyDetailsRequest changed = new CompanyDetailsRequest(
+                BusinessEntityType.PRIVATE_LIMITED,
+                VALID_CIN,
+                "RTTMT Technologies Private Limited",
+                LocalDate.of(2021, 4, 14),
+                VALID_PAN,
+                "09AAVCA3496N1ZM");
+
+        service.saveCompanyDetails(REF, changed);
+
+        assertThat(details.getGstin()).isEqualTo("09AAVCA3496N1ZM");
+        assertThat(details.getGstinVerificationStatus())
+                .isEqualTo(com.rttmt.modules.onboarding.enums.RegistryVerificationStatus.NOT_STARTED);
+        assertThat(details.getGstinVerifiedGstin()).isNull();
+        assertThat(details.getGstinVerificationReference()).isNull();
+        assertThat(details.getGstinVerifiedAt()).isNull();
+        assertThat(details.getRegistryVerificationReference()).isEqualTo("cin-verify-id");
+    }
+
+    @Test
     @DisplayName("Invalid entity type rejected")
     void invalidEntityType() {
         when(onboardingRepository.findByOnboardingReferenceForUpdate(REF)).thenReturn(Optional.of(app()));

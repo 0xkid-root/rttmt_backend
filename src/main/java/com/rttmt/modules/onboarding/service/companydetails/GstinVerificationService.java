@@ -46,8 +46,8 @@ public class GstinVerificationService {
     public static final String GSTIN_REQUIRED = "GSTIN_REQUIRED";
     public static final String ONBOARDING_OWNERSHIP_MISMATCH = "ONBOARDING_OWNERSHIP_MISMATCH";
     public static final String UNAUTHENTICATED = "UNAUTHENTICATED";
-    public static final String GSTIN_MISMATCH = "GSTIN_MISMATCH";   // submitted != saved; saved `gstin` NOT overwritten
-    public static final String GSTIN_NOT_SAVED = "GSTIN_NOT_SAVED"; // no saved GSTIN on merchant_onboarding_details
+    public static final String GSTIN_MISMATCH = "GSTIN_MISMATCH";   // retained for compatibility
+    public static final String GSTIN_NOT_SAVED = "GSTIN_NOT_SAVED"; // retained for compatibility
 
     private final MerchantOnboardingRepository onboardingRepository;
     private final MerchantOnboardingDetailsRepository detailsRepository;
@@ -90,25 +90,8 @@ public class GstinVerificationService {
         MerchantOnboarding app = findOnboardingReadOnly(onboardingReference);
         verifyMerchantOwnership(app, authentication);   // ownership
         requireEditable(app);                           // DRAFT / NEEDS_CORRECTION
-        // Step-3 company-details row must already exist; do NOT create a duplicate company record; not reworking steps
-        MerchantOnboardingDetails details = detailsRepository.findByOnboarding_Id(app.getId())
-                .orElseThrow(() -> new BusinessException(ONBOARDING_NOT_EDITABLE,
-                        "Company details must be saved before GSTIN verification.", HttpStatus.CONFLICT));
-        String gstin = validateGstin(gstinNumber);      // validate BEFORE provider call
-        // submitted GSTIN must match the GSTIN saved in merchant_onboarding_details; reject different; NOT overwrite `gstin`
-        requireSubmittedMatchesSaved(details, gstin);
-        return gstin;
-    }
-
-    /** Submitted GSTIN must equal saved `gstin` (trim, case-insensitive); saved value required; `gstin` NOT overwritten. */
-    private static void requireSubmittedMatchesSaved(MerchantOnboardingDetails details, String submittedGstin) {
-        String saved = details.getGstin();
-        if (saved == null || saved.isBlank()) {
-            throw new BusinessException(GSTIN_NOT_SAVED, "No GSTIN saved on the onboarding record.", HttpStatus.BAD_REQUEST);
-        }
-        if (!saved.trim().equalsIgnoreCase(submittedGstin)) {
-            throw new BusinessException(GSTIN_MISMATCH, "Submitted GSTIN does not match the saved GSTIN.", HttpStatus.BAD_REQUEST);
-        }
+        // Details are optional: GSTIN may be verified before final Step 3 PUT.
+        return validateGstin(gstinNumber);
     }
 
     private GstinVerificationResponse persistVerification(String onboardingReference, String gstin,
@@ -120,21 +103,30 @@ public class GstinVerificationService {
         MerchantOnboardingDetails details = detailsRepository.findByOnboarding_Id(app.getId()).orElse(null);
 
         if (result.verified()) {
-            // Step-3 details exists (checked pre-provider); do NOT create duplicate company record; only persist onto existing
             if (details == null) {
-                throw new BusinessException(ONBOARDING_NOT_EDITABLE,
-                        "Company details must be saved before GSTIN verification.", HttpStatus.CONFLICT);
+                details = new MerchantOnboardingDetails();
+                details.setOnboarding(app);
+                app.setDetails(details);
             }
-            // CONCURRENCY: saved `gstin` must still match submitted; not overwriting `gstin`
-            requireSubmittedMatchesSaved(details, gstin);
+            String previouslySavedGstin = normalizeGstin(details.getGstin());
+            if (!java.util.Objects.equals(previouslySavedGstin, gstin)) {
+                resetGstinVerification(details);
+            }
+            // Candidate GSTIN is retained so final PUT can preserve or invalidate
+            // verification metadata based on the exact saved GSTIN.
+            details.setGstin(gstin);
             applyGstinSuccess(details, gstin, result);
             detailsRepository.save(details);
         } else {
             if (details != null) {
-                details.setGstinVerificationStatus(failureStatus(result.status()));
-                details.setGstinVerificationReference(null);   // clear stale success reference; NOT verified
-                // NOT provider data; `gstin` merchant; `gstin_verified_at` not advanced; CIN/PAN/address untouched
-                detailsRepository.save(details);
+                String savedGstin = normalizeGstin(details.getGstin());
+                // Do not corrupt verification for an existing GSTIN if this failure
+                // belongs to a different candidate GSTIN.
+                if (savedGstin == null || savedGstin.equals(gstin)) {
+                    details.setGstinVerificationStatus(failureStatus(result.status()));
+                    details.setGstinVerificationReference(null);
+                    detailsRepository.save(details);
+                }
             }
         }
 
@@ -198,6 +190,37 @@ public class GstinVerificationService {
     private static String joinActivities(List<String> activities) {
         if (activities == null || activities.isEmpty()) return null;
         return String.join(",", activities);
+    }
+
+    private static String normalizeGstin(String gstin) {
+        return gstin == null || gstin.isBlank()
+                ? null
+                : gstin.trim().toUpperCase(Locale.ROOT);
+    }
+
+    private static void resetGstinVerification(MerchantOnboardingDetails details) {
+        details.setGstinVerificationStatus(RegistryVerificationStatus.NOT_STARTED);
+        details.setGstinVerificationReference(null);
+        details.setGstinVerifiedAt(null);
+        details.setGstinVerifiedGstin(null);
+        details.setGstinStatus(null);
+        details.setGstinLegalName(null);
+        details.setGstinTradeName(null);
+        details.setGstinRegistrationDate(null);
+        details.setGstinConstitutionOfBusiness(null);
+        details.setGstinNatureOfBusinessConstitution(null);
+        details.setGstinTaxpayerType(null);
+        details.setGstinCancellationDate(null);
+        details.setGstinBusinessActivities(null);
+        details.setGstinStateJurisdiction(null);
+        details.setGstinCentralJurisdiction(null);
+        details.setGstinAadhaarVerificationFlag(null);
+        details.setGstinAadhaarVerificationDate(null);
+        details.setGstinEkycVerificationFlag(null);
+        details.setGstinFieldVisitConducted(null);
+        details.setGstinEInvoiceStatus(null);
+        details.setGstinCompositionRegistration(null);
+        details.setGstinHsnSacDetails(null);
     }
 
     /** Validate GSTIN present + format (reuse PanGstinValidator); NOT touching PAN; provider re-validates. */
