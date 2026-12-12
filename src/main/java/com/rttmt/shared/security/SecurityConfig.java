@@ -38,10 +38,11 @@ public class SecurityConfig {
 
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http,
-                                                   OnboardingJwtAuthenticationFilter onboardingJwtAuthenticationFilter)
+                                                   OnboardingJwtAuthenticationFilter onboardingJwtAuthenticationFilter,
+                                                   CorsConfigurationSource corsConfigurationSource)
             throws Exception {
         http
-                .cors(cors -> cors.configurationSource(corsConfigurationSource()))
+                .cors(cors -> cors.configurationSource(corsConfigurationSource))
                 .csrf(AbstractHttpConfigurer::disable)
                 .httpBasic(AbstractHttpConfigurer::disable)
                 .formLogin(AbstractHttpConfigurer::disable)
@@ -69,7 +70,7 @@ public class SecurityConfig {
     }
 
     @Bean
-    public CorsConfigurationSource corsConfigurationSource() {
+    public CorsConfigurationSource corsConfigurationSource(OnboardingRefreshCookieProperties refreshProperties) {
         CorsConfiguration config = new CorsConfiguration();
         config.setAllowedOrigins(List.of("http://localhost:3000"));
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
@@ -80,6 +81,16 @@ public class SecurityConfig {
         config.setMaxAge(3600L);
 
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
+        CorsConfiguration refreshCookieConfig = new CorsConfiguration();
+        refreshCookieConfig.setAllowedOrigins(refreshProperties.getTrustedOrigins());
+        refreshCookieConfig.setAllowedMethods(List.of("POST", "OPTIONS"));
+        refreshCookieConfig.setAllowedHeaders(List.of("Content-Type", "X-Correlation-ID", "Accept"));
+        refreshCookieConfig.setExposedHeaders(List.of("X-Correlation-ID"));
+        refreshCookieConfig.setAllowCredentials(true);
+        refreshCookieConfig.setMaxAge(3600L);
+        source.registerCorsConfiguration("/api/v1/auth/onboarding/token", refreshCookieConfig);
+        source.registerCorsConfiguration("/api/v1/auth/onboarding/refresh", refreshCookieConfig);
+        source.registerCorsConfiguration("/api/v1/auth/onboarding/logout", refreshCookieConfig);
         source.registerCorsConfiguration("/**", config);
         return source;
     }

@@ -1,6 +1,8 @@
 package com.rttmt.modules.onboarding.auth;
 
 import com.rttmt.modules.onboarding.auth.verification.VerificationChannel;
+import com.rttmt.modules.onboarding.auth.refresh.repository.OnboardingRefreshSessionRepository;
+import com.rttmt.modules.onboarding.auth.refresh.repository.OnboardingRefreshTokenRepository;
 import com.rttmt.modules.onboarding.auth.verification.VerificationGrantService;
 import com.rttmt.modules.onboarding.auth.verification.VerificationSessionService;
 import com.rttmt.modules.onboarding.auth.verification.repository.VerificationGrantRepository;
@@ -12,6 +14,7 @@ import com.rttmt.modules.onboarding.identity.repository.MerchantAccountRepositor
 import com.rttmt.modules.onboarding.mobileotp.service.MobileOtpService;
 import com.rttmt.modules.onboarding.repository.MerchantOnboardingRepository;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -52,6 +55,8 @@ class OnboardingTokenIssuanceTest {
     @Autowired private VerificationGrantService grantService;
     @Autowired private VerificationSessionService sessionService;
     @Autowired private MerchantOnboardingRepository onboardingRepository;
+    @Autowired private OnboardingRefreshTokenRepository refreshTokenRepository;
+    @Autowired private OnboardingRefreshSessionRepository refreshSessionRepository;
 
     @MockitoBean private EmailOtpService emailOtpService;
     @MockitoBean private MobileOtpService mobileOtpService;
@@ -60,6 +65,7 @@ class OnboardingTokenIssuanceTest {
 
     @BeforeEach
     void setUp() {
+        cleanRefreshState();
         grantRepository.deleteAll();
         sessionRepository.deleteAll();
         // Onboarding rows hold an FK to merchant_account; remove them first so a
@@ -70,6 +76,18 @@ class OnboardingTokenIssuanceTest {
         now = Instant.now();
         when(emailOtpService.emailVerifiedAt(EMAIL)).thenReturn(now);
         when(mobileOtpService.mobileVerifiedAt(MOBILE)).thenReturn(now);
+    }
+
+    @AfterEach
+    void cleanRefreshRows() {
+        cleanRefreshState();
+    }
+
+    private void cleanRefreshState() {
+        refreshSessionRepository.findAll().forEach(session -> session.setCurrentTokenId(null));
+        refreshSessionRepository.flush();
+        refreshTokenRepository.deleteAll();
+        refreshSessionRepository.deleteAll();
     }
 
     @Test
@@ -99,6 +117,8 @@ class OnboardingTokenIssuanceTest {
         // The grants were consumed.
         assertThat(grantRepository.findAll())
                 .allSatisfy(g -> assertThat(g.getConsumedAt()).isNotNull());
+        assertThat(refreshSessionRepository.count()).isEqualTo(1);
+        assertThat(refreshTokenRepository.count()).isEqualTo(1);
     }
 
     @Test
@@ -348,6 +368,9 @@ class OnboardingTokenIssuanceTest {
                         .content(body(EMAIL, MOBILE)))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.error.code").value("MERCHANT_ACCOUNT_DISABLED"));
+
+        assertThat(grantRepository.findAll()).allSatisfy(g -> assertThat(g.getConsumedAt()).isNull());
+        assertThat(refreshSessionRepository.count()).isZero();
     }
 
     @Test

@@ -31,7 +31,8 @@ import java.nio.charset.StandardCharsets;
  * future access types with their own claim checks.
  */
 @Configuration
-@EnableConfigurationProperties({OnboardingJwtProperties.class, OnboardingIdentityProperties.class})
+@EnableConfigurationProperties({OnboardingJwtProperties.class, OnboardingIdentityProperties.class,
+        OnboardingRefreshCookieProperties.class})
 public class OnboardingJwtConfig {
 
     private static final int MIN_HS256_SECRET_BYTES = 32;

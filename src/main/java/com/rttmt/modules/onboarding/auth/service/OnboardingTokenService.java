@@ -1,6 +1,7 @@
 package com.rttmt.modules.onboarding.auth.service;
 
 import com.rttmt.modules.onboarding.auth.dto.response.OnboardingTokenResponse;
+import com.rttmt.modules.onboarding.auth.refresh.RefreshTokenService;
 import com.rttmt.modules.onboarding.auth.verification.VerificationChannel;
 import com.rttmt.modules.onboarding.auth.verification.VerificationGrantService;
 import com.rttmt.modules.onboarding.auth.verification.VerificationGrantService.ValidatedGrant;
@@ -24,6 +25,7 @@ import org.springframework.security.oauth2.jwt.JwtClaimsSet;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -64,6 +66,7 @@ public class OnboardingTokenService {
     private final OnboardingJwtProperties jwtProperties;
     private final OnboardingIdentityProperties identityProperties;
     private final Clock clock;
+    private final RefreshTokenService refreshTokenService;
 
     public OnboardingTokenService(EmailOtpService emailOtpService,
                                   MobileOtpService mobileOtpService,
@@ -73,6 +76,7 @@ public class OnboardingTokenService {
                                   JwtEncoder jwtEncoder,
                                   OnboardingJwtProperties jwtProperties,
                                   OnboardingIdentityProperties identityProperties,
+                                  RefreshTokenService refreshTokenService,
                                   Clock clock) {
         this.emailOtpService = emailOtpService;
         this.mobileOtpService = mobileOtpService;
@@ -82,10 +86,12 @@ public class OnboardingTokenService {
         this.jwtEncoder = jwtEncoder;
         this.jwtProperties = jwtProperties;
         this.identityProperties = identityProperties;
+        this.refreshTokenService = refreshTokenService;
         this.clock = clock;
     }
 
-    public OnboardingTokenResponse issueToken(String rawEmail,
+    @Transactional
+    public TokenIssuance issueToken(String rawEmail,
                                               String rawMobile,
                                               String emailGrant,
                                               String mobileGrant,
@@ -146,6 +152,12 @@ public class OnboardingTokenService {
                     "Merchant authentication is disabled.", HttpStatus.FORBIDDEN);
         }
 
+        OnboardingTokenResponse response = issueAccessToken(account, now);
+        RefreshTokenService.IssuedRefresh refresh = refreshTokenService.createSession(account, now);
+        return new TokenIssuance(response, refresh.rawToken(), refresh.expiresAt());
+    }
+
+    public OnboardingTokenResponse issueAccessToken(MerchantAccount account, Instant now) {
         Instant expiresAt = now.plus(jwtProperties.getAccessTokenTtl());
         JwtClaimsSet claims = JwtClaimsSet.builder()
                 .issuer(jwtProperties.getIssuer())
@@ -168,4 +180,6 @@ public class OnboardingTokenService {
                 Duration.between(now, expiresAt).toSeconds(),
                 OnboardingAuthorities.ONBOARDING_ACCESS);
     }
+
+    public record TokenIssuance(OnboardingTokenResponse response, String refreshToken, Instant refreshExpiresAt) { }
 }
