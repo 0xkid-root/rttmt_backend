@@ -1,9 +1,8 @@
 package com.rttmt.modules.onboarding.bank;
 
 /**
- * Bank account number masking. Full number never returned/logged. Reveals
- * last 4 only. (Stored plaintext only in dev/test per
- * {@link BankAccountStorageGuard}; masking independent.)
+ * Bank account number masking. Full number is never returned or logged;
+ * responses reveal only the last four digits.
  */
 public final class BankAccountMasking {
 

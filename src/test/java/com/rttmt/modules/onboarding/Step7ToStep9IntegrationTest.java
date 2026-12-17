@@ -5,7 +5,6 @@ import com.rttmt.modules.document.enums.DocumentType;
 import com.rttmt.modules.document.enums.DocumentUploadStatus;
 import com.rttmt.modules.document.enums.DocumentVerificationStatus;
 import com.rttmt.modules.document.repository.MerchantOnboardingDocumentRepository;
-import com.rttmt.modules.onboarding.bank.BankAccountStorageGuard;
 import com.rttmt.modules.onboarding.bank.BankVerificationProvider;
 import com.rttmt.modules.onboarding.bank.BankVerificationResult;
 import com.rttmt.modules.onboarding.bank.SettlementBankService;
@@ -36,7 +35,8 @@ import com.rttmt.shared.exception.BusinessException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.mock.env.MockEnvironment;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -48,6 +48,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -88,14 +89,14 @@ class Step7ToStep9IntegrationTest {
         uboRepo = mock(MerchantOnboardingUBORepository.class);
         docRepo = mock(MerchantOnboardingDocumentRepository.class);
         progressRepo = mock(MerchantOnboardingStepProgressRepository.class);
+        PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
+        when(transactionManager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
         provider = mock(BankVerificationProvider.class);
         complianceService = mock(ComplianceService.class);
 
         Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
-        MockEnvironment env = new MockEnvironment();
-        env.setActiveProfiles("test");
         bankService = new SettlementBankService(onboardingRepo, detailsRepo, progressRepo, provider,
-                new BankAccountStorageGuard(env), clock);
+                clock, transactionManager);
         reviewService = new OnboardingReviewService(onboardingRepo, detailsRepo, signatoryRepo, uboRepo,
                 docRepo, progressRepo, complianceService, clock);
 
@@ -185,7 +186,8 @@ class Step7ToStep9IntegrationTest {
     @DisplayName("CrimeScan VERIFIED bank completes Step 7 and permits Step 9 submission")
     void crimeScanVerifiedBankAllowsSubmission() {
         when(provider.verify(any()))
-                .thenReturn(new BankVerificationResult(VerificationState.VERIFIED, "CRIMESCAN", "verify-123", NOW));
+                .thenReturn(new BankVerificationResult(VerificationState.VERIFIED, "CRIMESCAN", "verify-123", NOW,
+                        "RAJESH KUMAR SHARMA", true, true, "TXN-1", NOW, "HDFC Bank", "Kopar Khairane", "success", null));
 
         bankService.saveSettlementBank(REF, bankRequest());
 
@@ -208,7 +210,7 @@ class Step7ToStep9IntegrationTest {
                 .thenReturn(new BankVerificationResult(VerificationState.FAILED, "CRIMESCAN", null, null));
 
         assertThrows(BusinessException.class, () -> bankService.saveSettlementBank(REF, bankRequest()));
-        assertEquals(VerificationState.FAILED.name(), details.getBankDetails().getBankVerificationStatus());
+        assertNull(details.getBankDetails());
         assertEquals(OnboardingStepStatus.NOT_STARTED, progress(7).getStepStatus());
 
         var review = reviewService.getReview(REF);

@@ -10,6 +10,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
@@ -157,15 +158,18 @@ public class CrimeScanBankVerificationProvider implements BankVerificationProvid
         body.put("ifsc", ifsc);
 
         String raw;
+        int httpStatus;
         try {
-            raw = restClient.post()
+            ResponseEntity<String> response = restClient.post()
                     .uri(resolveBankVerificationPath())
                     .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
                     .header(HttpHeaders.ACCEPT, MediaType.APPLICATION_JSON_VALUE)
                     .header(HttpHeaders.AUTHORIZATION, token.trim())   // RAW; NOT Bearer; never logged
                     .body(body)
                     .retrieve()
-                    .body(String.class);
+                    .toEntity(String.class);
+            httpStatus = response.getStatusCode().value();
+            raw = response.getBody();
         } catch (RestClientResponseException ex) {
             int http = ex.getStatusCode().value();
             log.warn("CrimeScan Penny Drop rejected: HTTP {}", http);
@@ -191,20 +195,24 @@ public class CrimeScanBankVerificationProvider implements BankVerificationProvid
             return failedSimple(ERR_MALFORMED_RESPONSE, null, "Bank verification provider returned malformed data.");
         }
 
-        return validateAndMap(root, holderName);
+        return validateAndMap(root, holderName, httpStatus);
     }
 
     // ---------------- internals ----------------
 
-    private BankVerificationResult validateAndMap(JsonNode root, String submittedHolderName) {
+    private BankVerificationResult validateAndMap(JsonNode root, String submittedHolderName, int httpStatus) {
         if (root == null || !root.isObject()) {
             return failedSimple(ERR_MALFORMED_RESPONSE, null, "Bank verification provider returned malformed data.");
         }
         String verifyId = textOrNull(root, "verify_id");
         String reference = verifyId;   // provider reference saved if supplied; no invented
 
-        // provider _http_status_code + HTTP success
-        if (!isNumber(root, "_http_status_code") || root.get("_http_status_code").asInt(-1) != 200) {
+        JsonNode envelopeStatus = root.get("_http_status_code");
+        if (httpStatus != 200 || !isNumber(root, "_http_status_code") || envelopeStatus.asInt(-1) != 200) {
+            String rejectionReason = httpStatus != 200 ? "http_not_200"
+                    : !isNumber(root, "_http_status_code") ? "missing_or_non_numeric_status"
+                    : "envelope_status_not_200";
+            log.warn("CrimeScan Penny Drop rejected: HTTP {}; reason {}.", httpStatus, rejectionReason);
             return failedProviderEnvelope(root, ERR_UNEXPECTED_RESPONSE, reference, providerMessage(root),
                     textOrNull(root.get("_response_data"), "status"), "Bank verification provider returned an unsuccessful status.");
         }

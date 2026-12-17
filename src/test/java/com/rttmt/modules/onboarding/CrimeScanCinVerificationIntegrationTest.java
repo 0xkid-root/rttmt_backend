@@ -101,9 +101,9 @@ class CrimeScanCinVerificationIntegrationTest {
     @Test
     @DisplayName("Real DB: company + provider fields + verify_id + directors persisted; merchant fields preserved; no dup; VERIFIED")
     void persistsCrimescanMapping() {
-        when(companyVerificationProvider.verifyCin(anyString(), anyString())).thenReturn(crimescanSuccess());
+        when(companyVerificationProvider.verifyCin(anyString(), org.mockito.ArgumentMatchers.isNull())).thenReturn(crimescanSuccess());
 
-        service.verifyCin(REF, BusinessEntityType.PRIVATE_LIMITED, VALID_CIN);
+        service.verifyCin(REF, VALID_CIN);
 
         MerchantOnboardingDetails d = detailsRepository.findByOnboarding_Id(onboardingId).orElseThrow();
         assertThat(d.getRegistryVerificationStatus()).isEqualTo(RegistryVerificationStatus.VERIFIED);
@@ -144,11 +144,11 @@ class CrimeScanCinVerificationIntegrationTest {
     @Test
     @DisplayName("Real DB: re-verify updates existing director by DIN; no duplicate; not blindly deleted")
     void directorSyncNoDuplicate() {
-        when(companyVerificationProvider.verifyCin(anyString(), anyString())).thenReturn(crimescanSuccess());
-        service.verifyCin(REF, BusinessEntityType.PRIVATE_LIMITED, VALID_CIN);
+        when(companyVerificationProvider.verifyCin(anyString(), org.mockito.ArgumentMatchers.isNull())).thenReturn(crimescanSuccess());
+        service.verifyCin(REF, VALID_CIN);
         int firstCount = directorRepository.findByOnboarding_Id(onboardingId).size();
 
-        service.verifyCin(REF, BusinessEntityType.PRIVATE_LIMITED, VALID_CIN); // re-verify
+        service.verifyCin(REF, VALID_CIN); // re-verify
         List<MerchantOnboardingDirector> after = directorRepository.findByOnboarding_Id(onboardingId);
 
         assertThat(after).hasSize(firstCount); // no duplicate on repeated verification
@@ -156,13 +156,13 @@ class CrimeScanCinVerificationIntegrationTest {
     }
 
     @Test
-    @DisplayName("Real DB: failed verification NOT VERIFIED; no directors inserted; no deletion; retry-safe")
+    @DisplayName("Real DB: failed verification NOT VERIFIED; stale directors cleared; stale provider status not exposed as verified")
     void failedVerificationNotVerified() {
-        when(companyVerificationProvider.verifyCin(anyString(), anyString()))
+        when(companyVerificationProvider.verifyCin(anyString(), org.mockito.ArgumentMatchers.isNull()))
                 .thenReturn(new CompanyVerificationResult(false, false, "CRIMESCAN", null, null, null, null, null, null,
                         List.of(), "FAILED", "PROVIDER_AUTHENTICATION_FAILED", null, null));
 
-        service.verifyCin(REF, BusinessEntityType.PRIVATE_LIMITED, VALID_CIN);
+        service.verifyCin(REF, VALID_CIN);
 
         MerchantOnboardingDetails d = detailsRepository.findByOnboarding_Id(onboardingId).orElseThrow();
         assertThat(d.getRegistryVerificationStatus()).isEqualTo(RegistryVerificationStatus.FAILED);

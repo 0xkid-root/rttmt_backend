@@ -55,13 +55,14 @@ public class CompanyDetailsController {
     }
 
     /** Verify / re-verify CIN + retrieve company/director info. */
-    @PostMapping("/verify-cin")
-    public ResponseEntity<ApiResponse<CompanyDetailsResponse>> verifyCin(
-            @PathVariable("onboardingReference") String onboardingReference,
-            @RequestParam @NotNull BusinessEntityType entityType,
-            @RequestParam @NotNull @Size(max = 21) String cinNumber) {
-        return ResponseEntity.ok(ApiResponse.success(service.verifyCin(onboardingReference, entityType, cinNumber)));
-    }
+@PostMapping("/verify-cin")
+public ResponseEntity<ApiResponse<CompanyDetailsResponse>> verifyCin(
+        @PathVariable("onboardingReference") String onboardingReference,
+        @RequestParam @NotNull @Size(max = 21) String cinNumber) {
+
+    return ResponseEntity.ok(ApiResponse.success(
+            service.verifyCin(onboardingReference, cinNumber)));
+}
 
     /**
      * Step 3 GSTIN verification (CrimeScan). Separate from CIN; existing

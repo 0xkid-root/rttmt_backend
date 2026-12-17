@@ -102,14 +102,18 @@ class CrimeScanCinVerificationMappingTest {
     void mapsProviderData() {
         MerchantOnboarding app = app();
         when(onboardingRepository.findByOnboardingReferenceForUpdate(REF)).thenReturn(Optional.of(app));
-        when(onboardingRepository.findByOnboardingReference(REF)).thenReturn(Optional.of(app));
-        when(detailsRepository.findByOnboarding_Id(1L)).thenReturn(Optional.empty());
-        when(companyVerificationProvider.verifyCin(anyString(), anyString())).thenReturn(crimescanSuccess());
+        lenient().when(onboardingRepository.findByOnboardingReference(REF)).thenReturn(Optional.of(app));
+        MerchantOnboardingDetails saved = new MerchantOnboardingDetails();
+        saved.setOnboarding(app);
+        saved.setEntityType(BusinessEntityType.PRIVATE_LIMITED);
+        saved.setCinNumber(VALID_CIN);
+        when(detailsRepository.findByOnboarding_Id(1L)).thenReturn(Optional.of(saved));
+        when(companyVerificationProvider.verifyCin(anyString(), org.mockito.ArgumentMatchers.isNull())).thenReturn(crimescanSuccess());
 
-        service.verifyCin(REF, BusinessEntityType.PRIVATE_LIMITED, VALID_CIN);
+        service.verifyCin(REF, VALID_CIN);
 
         ArgumentCaptor<MerchantOnboardingDetails> cap = ArgumentCaptor.forClass(MerchantOnboardingDetails.class);
-        verify(detailsRepository, atLeastOnce()).save(cap.capture());
+        verify(detailsRepository, atLeastOnce()).saveAndFlush(cap.capture());
         MerchantOnboardingDetails d = cap.getValue();
 
         assertThat(d.getRegistryVerificationStatus()).isEqualTo(RegistryVerificationStatus.VERIFIED); // NOT simulated
@@ -141,16 +145,18 @@ class CrimeScanCinVerificationMappingTest {
     void preservesMerchantAddress() {
         MerchantOnboarding app = app();
         when(onboardingRepository.findByOnboardingReferenceForUpdate(REF)).thenReturn(Optional.of(app));
-        when(onboardingRepository.findByOnboardingReference(REF)).thenReturn(Optional.of(app));
+        lenient().when(onboardingRepository.findByOnboardingReference(REF)).thenReturn(Optional.of(app));
         MerchantOnboardingDetails existing = new MerchantOnboardingDetails();
         existing.setOnboarding(app);
+        existing.setEntityType(BusinessEntityType.PRIVATE_LIMITED);
+        existing.setCinNumber(VALID_CIN);
         com.rttmt.modules.onboarding.entity.Address addr = new com.rttmt.modules.onboarding.entity.Address();
         addr.setAddressLine("Merchant Entered Address 1");
         existing.setRegisteredAddress(addr);
         when(detailsRepository.findByOnboarding_Id(1L)).thenReturn(Optional.of(existing));
-        when(companyVerificationProvider.verifyCin(anyString(), anyString())).thenReturn(crimescanSuccess());
+        when(companyVerificationProvider.verifyCin(anyString(), org.mockito.ArgumentMatchers.isNull())).thenReturn(crimescanSuccess());
 
-        service.verifyCin(REF, BusinessEntityType.PRIVATE_LIMITED, VALID_CIN);
+        service.verifyCin(REF, VALID_CIN);
 
         assertThat(existing.getRegisteredAddress().getAddressLine()).isEqualTo("Merchant Entered Address 1");
     }
@@ -162,20 +168,24 @@ class CrimeScanCinVerificationMappingTest {
     void existingDirectorUpdate() {
         MerchantOnboarding app = app();
         when(onboardingRepository.findByOnboardingReferenceForUpdate(REF)).thenReturn(Optional.of(app));
-        when(onboardingRepository.findByOnboardingReference(REF)).thenReturn(Optional.of(app));
-        when(detailsRepository.findByOnboarding_Id(1L)).thenReturn(Optional.empty());
+        lenient().when(onboardingRepository.findByOnboardingReference(REF)).thenReturn(Optional.of(app));
+        MerchantOnboardingDetails saved = new MerchantOnboardingDetails();
+        saved.setOnboarding(app);
+        saved.setEntityType(BusinessEntityType.PRIVATE_LIMITED);
+        saved.setCinNumber(VALID_CIN);
+        when(detailsRepository.findByOnboarding_Id(1L)).thenReturn(Optional.of(saved));
 
         MerchantOnboardingDirector existing = new MerchantOnboardingDirector();
         existing.setOnboarding(app);
         existing.setDinNumber("05308201");
         existing.setFullName("OLD NAME");
         when(directorRepository.findByOnboarding_Id(1L)).thenReturn(List.of(existing));
-        when(companyVerificationProvider.verifyCin(anyString(), anyString())).thenReturn(crimescanSuccess());
+        when(companyVerificationProvider.verifyCin(anyString(), org.mockito.ArgumentMatchers.isNull())).thenReturn(crimescanSuccess());
 
-        service.verifyCin(REF, BusinessEntityType.PRIVATE_LIMITED, VALID_CIN);
+        service.verifyCin(REF, VALID_CIN);
 
-        verify(directorRepository, never()).deleteByOnboarding_Id(anyLong());
-        // existing updated; second director inserted; total saved == 2 (no duplicate for existing DIN)
+        // old directors cleared for attempt; provider directors persisted (existing updated, second inserted)
+        verify(directorRepository, org.mockito.Mockito.atLeastOnce()).deleteByOnboarding_Id(1L);
         ArgumentCaptor<MerchantOnboardingDirector> cap = ArgumentCaptor.forClass(MerchantOnboardingDirector.class);
         verify(directorRepository, org.mockito.Mockito.times(2)).save(cap.capture());
         assertThat(cap.getAllValues()).contains(existing);
@@ -191,8 +201,12 @@ class CrimeScanCinVerificationMappingTest {
     void newDirectorAndDuplicatePrevention() {
         MerchantOnboarding app = app();
         when(onboardingRepository.findByOnboardingReferenceForUpdate(REF)).thenReturn(Optional.of(app));
-        when(onboardingRepository.findByOnboardingReference(REF)).thenReturn(Optional.of(app));
-        when(detailsRepository.findByOnboarding_Id(1L)).thenReturn(Optional.empty());
+        lenient().when(onboardingRepository.findByOnboardingReference(REF)).thenReturn(Optional.of(app));
+        MerchantOnboardingDetails saved5 = new MerchantOnboardingDetails();
+        saved5.setOnboarding(app);
+        saved5.setEntityType(BusinessEntityType.PRIVATE_LIMITED);
+        saved5.setCinNumber(VALID_CIN);
+        when(detailsRepository.findByOnboarding_Id(1L)).thenReturn(Optional.of(saved5));
         when(directorRepository.findByOnboarding_Id(1L)).thenReturn(List.of());
 
         CompanyVerificationResult r = new CompanyVerificationResult(true, false, "CRIMESCAN", VALID_CIN, "COMPANY",
@@ -200,12 +214,12 @@ class CrimeScanCinVerificationMappingTest {
                 List.of(new CompanyVerificationResult.DirectorInfo("05308201", "A", "Director", null, null, "CRIMESCAN", "No", "No"),
                         new CompanyVerificationResult.DirectorInfo("05308201", "A Dup", "Director", null, null, "CRIMESCAN", null, null)),
                 "VERIFIED", null, "v", null);
-        when(companyVerificationProvider.verifyCin(anyString(), anyString())).thenReturn(r);
+        when(companyVerificationProvider.verifyCin(anyString(), org.mockito.ArgumentMatchers.isNull())).thenReturn(r);
 
-        service.verifyCin(REF, BusinessEntityType.PRIVATE_LIMITED, VALID_CIN);
+        service.verifyCin(REF, VALID_CIN);
 
-        verify(directorRepository, never()).deleteByOnboarding_Id(anyLong());
-        // duplicate DIN in provider payload prevented; single insert
+        // old directors cleared for attempt; duplicate DIN in provider payload prevented
+        verify(directorRepository, org.mockito.Mockito.atLeastOnce()).deleteByOnboarding_Id(1L);
         verify(directorRepository, org.mockito.Mockito.times(1)).save(any(MerchantOnboardingDirector.class));
     }
 
@@ -214,8 +228,12 @@ class CrimeScanCinVerificationMappingTest {
     void nullDirectorFields() {
         MerchantOnboarding app = app();
         when(onboardingRepository.findByOnboardingReferenceForUpdate(REF)).thenReturn(Optional.of(app));
-        when(onboardingRepository.findByOnboardingReference(REF)).thenReturn(Optional.of(app));
-        when(detailsRepository.findByOnboarding_Id(1L)).thenReturn(Optional.empty());
+        lenient().when(onboardingRepository.findByOnboardingReference(REF)).thenReturn(Optional.of(app));
+        MerchantOnboardingDetails saved6 = new MerchantOnboardingDetails();
+        saved6.setOnboarding(app);
+        saved6.setEntityType(BusinessEntityType.PRIVATE_LIMITED);
+        saved6.setCinNumber(VALID_CIN);
+        when(detailsRepository.findByOnboarding_Id(1L)).thenReturn(Optional.of(saved6));
         when(directorRepository.findByOnboarding_Id(1L)).thenReturn(List.of());
 
         CompanyVerificationResult r = new CompanyVerificationResult(true, false, "CRIMESCAN", VALID_CIN, null,
@@ -224,9 +242,9 @@ class CrimeScanCinVerificationMappingTest {
                         new CompanyVerificationResult.DirectorInfo("", "BLANK DIN", null, null, null, null, null, null),
                         new CompanyVerificationResult.DirectorInfo(null, " ", null, null, null, null, null, null)), // blank name skipped
                 "VERIFIED", null, "v", null);
-        when(companyVerificationProvider.verifyCin(anyString(), anyString())).thenReturn(r);
+        when(companyVerificationProvider.verifyCin(anyString(), org.mockito.ArgumentMatchers.isNull())).thenReturn(r);
 
-        service.verifyCin(REF, BusinessEntityType.PRIVATE_LIMITED, VALID_CIN);
+        service.verifyCin(REF, VALID_CIN);
 
         ArgumentCaptor<MerchantOnboardingDirector> cap = ArgumentCaptor.forClass(MerchantOnboardingDirector.class);
         verify(directorRepository, org.mockito.Mockito.times(2)).save(cap.capture());
@@ -248,21 +266,25 @@ class CrimeScanCinVerificationMappingTest {
     void failedVerificationNotVerified() {
         MerchantOnboarding app = app();
         when(onboardingRepository.findByOnboardingReferenceForUpdate(REF)).thenReturn(Optional.of(app));
-        when(onboardingRepository.findByOnboardingReference(REF)).thenReturn(Optional.of(app));
-        when(detailsRepository.findByOnboarding_Id(1L)).thenReturn(Optional.empty());
-        when(companyVerificationProvider.verifyCin(anyString(), anyString()))
+        lenient().when(onboardingRepository.findByOnboardingReference(REF)).thenReturn(Optional.of(app));
+        MerchantOnboardingDetails savedFail = new MerchantOnboardingDetails();
+        savedFail.setOnboarding(app);
+        savedFail.setEntityType(BusinessEntityType.PRIVATE_LIMITED);
+        savedFail.setCinNumber(VALID_CIN);
+        when(detailsRepository.findByOnboarding_Id(1L)).thenReturn(Optional.of(savedFail));
+        when(companyVerificationProvider.verifyCin(anyString(), org.mockito.ArgumentMatchers.isNull()))
                 .thenReturn(new CompanyVerificationResult(false, false, "CRIMESCAN", null, null, null, null, null, null,
                         List.of(), "FAILED", "PROVIDER_AUTHENTICATION_FAILED: ...", null, null));
 
-        service.verifyCin(REF, BusinessEntityType.PRIVATE_LIMITED, VALID_CIN);
+        service.verifyCin(REF, VALID_CIN);
 
         ArgumentCaptor<MerchantOnboardingDetails> cap = ArgumentCaptor.forClass(MerchantOnboardingDetails.class);
-        verify(detailsRepository).save(cap.capture());
+        verify(detailsRepository, atLeastOnce()).save(cap.capture());
         assertThat(cap.getValue().getRegistryVerificationStatus()).isEqualTo(RegistryVerificationStatus.FAILED);
         assertThat(cap.getValue().getRegistryVerificationStatus()).isNotEqualTo(RegistryVerificationStatus.VERIFIED);
-        // no directors persisted on failure; nothing deleted
+        // stale directors cleared before provider call; none persisted on failure
+        verify(directorRepository, org.mockito.Mockito.atLeastOnce()).deleteByOnboarding_Id(1L);
         verify(directorRepository, never()).save(any(MerchantOnboardingDirector.class));
-        verify(directorRepository, never()).deleteByOnboarding_Id(anyLong());
     }
 
     @Test
@@ -270,18 +292,20 @@ class CrimeScanCinVerificationMappingTest {
     void unavailableNotVerified() {
         MerchantOnboarding app = app();
         when(onboardingRepository.findByOnboardingReferenceForUpdate(REF)).thenReturn(Optional.of(app));
-        when(onboardingRepository.findByOnboardingReference(REF)).thenReturn(Optional.of(app));
+        lenient().when(onboardingRepository.findByOnboardingReference(REF)).thenReturn(Optional.of(app));
         MerchantOnboardingDetails existing = new MerchantOnboardingDetails();
         existing.setOnboarding(app);
+        existing.setEntityType(BusinessEntityType.PRIVATE_LIMITED);
+        existing.setCinNumber(VALID_CIN);
         existing.setLegalEntityName("Merchant Name");
         when(detailsRepository.findByOnboarding_Id(1L)).thenReturn(Optional.of(existing));
-        when(companyVerificationProvider.verifyCin(anyString(), anyString()))
+        when(companyVerificationProvider.verifyCin(anyString(), org.mockito.ArgumentMatchers.isNull()))
                 .thenReturn(CompanyVerificationResult.unavailable("CRIMESCAN", "not configured"));
 
-        service.verifyCin(REF, BusinessEntityType.PRIVATE_LIMITED, VALID_CIN);
+        service.verifyCin(REF, VALID_CIN);
 
         assertThat(existing.getRegistryVerificationStatus()).isEqualTo(RegistryVerificationStatus.UNAVAILABLE);
         assertThat(existing.getLegalEntityName()).isEqualTo("Merchant Name"); // not wiped
-        verify(directorRepository, never()).deleteByOnboarding_Id(anyLong());
+        verify(directorRepository, org.mockito.Mockito.atLeastOnce()).deleteByOnboarding_Id(1L);
     }
 }

@@ -8,6 +8,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
@@ -67,11 +68,19 @@ class CrimeScanBankVerificationProviderTest {
         return new BankVerificationRequest(name, acct, ifsc, "Merchant Bank", "Branch X", "CURRENT");
     }
 
+    private void respond(String body) {
+        when(responseSpec.toEntity(String.class)).thenReturn(ResponseEntity.ok(body));
+    }
+
+    private void throwOnResponse(RuntimeException exception) {
+        doThrow(exception).when(responseSpec).toEntity(String.class);
+    }
+
     // 1,7 success + name matching
     @Test
     @DisplayName("Valid + successful: exactly account_number+ifsc; raw token NOT Bearer; nested + verify_id + transaction + ifsc_details; single call; no extra fields")
     void success() {
-        when(responseSpec.body(String.class)).thenReturn(successResponse());
+        respond(successResponse());
         BankVerificationResult r = provider.verify(req(ACCT, IFSC, HOLDER));
 
         assertThat(r.status()).isEqualTo(VerificationState.VERIFIED);
@@ -96,7 +105,7 @@ class CrimeScanBankVerificationProviderTest {
         verify(bodySpec).header(eq(HttpHeaders.AUTHORIZATION), eq(TOKEN));          // raw; NOT Bearer
         verify(bodySpec, never()).header(eq(HttpHeaders.AUTHORIZATION), eq("Bearer " + TOKEN));
         verify(bodySpec).header(eq(HttpHeaders.CONTENT_TYPE), eq(org.springframework.http.MediaType.APPLICATION_JSON_VALUE));
-        verify(responseSpec, times(1)).body(String.class);   // no auto retry
+        verify(responseSpec, times(1)).toEntity(String.class);   // no auto retry
         assertThat(r.toString()).doesNotContain(TOKEN).doesNotContain(ACCT);   // no full account number leakage
     }
 
@@ -114,7 +123,7 @@ class CrimeScanBankVerificationProviderTest {
         assertThat(CrimeScanBankVerificationProvider.nameMatch("X", null)).isFalse();
 
         // provider mismatch scenario
-        when(responseSpec.body(String.class)).thenReturn(successResponse().replace(HOLDER, "DIFFERENT PERSON"));
+        respond(successResponse().replace(HOLDER, "DIFFERENT PERSON"));
         BankVerificationResult r = provider.verify(req(ACCT, IFSC, HOLDER));
         assertThat(r.status()).isEqualTo(VerificationState.FAILED);   // FAILED or appropriate; NOT verified; no NEEDS_REVIEW invented
         assertThat(r.nameMatch()).isFalse();
@@ -139,7 +148,7 @@ class CrimeScanBankVerificationProviderTest {
     @Test
     @DisplayName("IFSC normalized trim + uppercase; account number trimmed; IFSC invalid NOT provider; no arbitrary length change")
     void ifscNormalization() {
-        when(responseSpec.body(String.class)).thenReturn(successResponse());
+        respond(successResponse());
         provider.verify(req(ACCT + " ", " hdfc0000370 ", HOLDER));
         ArgumentCaptor<Map<String, Object>> cap = ArgumentCaptor.forClass(Map.class);
         verify(bodySpec).body(cap.capture());
@@ -159,9 +168,9 @@ class CrimeScanBankVerificationProviderTest {
     @Test
     @DisplayName("CrimeScan HTTP 422 + _http_status_code=422 + Invalid account failure sample: FAILED; verify_id; safe message; no unverified data")
     void http422InvalidAccount() {
-        doThrow(httpError(422, """
+        throwOnResponse(httpError(422, """
                 {"_http_status_code":422,"_response_data":{"success":false,"status":3,"message":"Invalid account"},"verify_id":"6b17c25b391dd8c59f3edf45"}
-                """)).when(responseSpec).body(String.class);
+                """));
         BankVerificationResult r = provider.verify(req(ACCT, IFSC, HOLDER));
         assertThat(r.status()).isEqualTo(VerificationState.FAILED);   // NOT verified; not every provider error invalid acct
         assertThat(r.reference()).isEqualTo("6b17c25b391dd8c59f3edf45");   // provider reference saved if supported
@@ -175,26 +184,37 @@ class CrimeScanBankVerificationProviderTest {
     @Test
     @DisplayName("HTTP 200 with unsuccessful _response_data.status -> FAILED; NOT verified")
     void http200UnsuccessfulOuterStatus() {
-        when(responseSpec.body(String.class)).thenReturn(successResponse().replace("\"status\": \"success\"", "\"status\": 3").replace("\"_response_data\": {\n                \"timestamp\"", "\"_response_data\": {\n                \"timestamp\""));
+        respond(successResponse().replace("\"status\": \"success\"", "\"status\": 3").replace("\"_response_data\": {\n                \"timestamp\"", "\"_response_data\": {\n                \"timestamp\""));
         // simpler construct
         String json = """
                 { "_http_status_code":200, "verify_id":"v1", "_response_data": { "status":"failed", "data": { "status":true, "account_exists":true } } }
                 """;
-        when(responseSpec.body(String.class)).thenReturn(json);
+        respond(json);
         assertThat(provider.verify(req(ACCT, IFSC, HOLDER)).status()).isEqualTo(VerificationState.FAILED);
+    }
+
+    @Test
+    @DisplayName("HTTP 201 with otherwise successful body is rejected; actual HTTP status is required to be 200")
+    void non200HttpStatusIsRejected() {
+        when(responseSpec.toEntity(String.class)).thenReturn(ResponseEntity.status(201).body(successResponse()));
+
+        BankVerificationResult result = provider.verify(req(ACCT, IFSC, HOLDER));
+
+        assertThat(result.status()).isEqualTo(VerificationState.FAILED);
+        assertThat(result.failureReason()).contains(CrimeScanBankVerificationProvider.ERR_UNEXPECTED_RESPONSE);
     }
 
     @Test
     @DisplayName("data.status false -> FAILED; NOT verified")
     void dataStatusFalse() {
-        when(responseSpec.body(String.class)).thenReturn(successResponse().replace("\"status\": true", "\"status\": false"));
+        respond(successResponse().replace("\"status\": true", "\"status\": false"));
         assertThat(provider.verify(req(ACCT, IFSC, HOLDER)).status()).isEqualTo(VerificationState.FAILED);
     }
 
     @Test
     @DisplayName("account_exists false -> FAILED; NOT verified; not converted to verified")
     void accountExistsFalse() {
-        when(responseSpec.body(String.class)).thenReturn(successResponse().replace("\"account_exists\": true", "\"account_exists\": false"));
+        respond(successResponse().replace("\"account_exists\": true", "\"account_exists\": false"));
         BankVerificationResult r = provider.verify(req(ACCT, IFSC, HOLDER));
         assertThat(r.status()).isEqualTo(VerificationState.FAILED);
         assertThat(r.verifiedAt()).isNull();
@@ -203,7 +223,7 @@ class CrimeScanBankVerificationProviderTest {
     @Test
     @DisplayName("Missing verify_id -> FAILED")
     void missingVerifyId() {
-        when(responseSpec.body(String.class)).thenReturn(successResponse().replace("\"verify_id\": \"665f1a2b3c4d5e6f7a8b9c0d\",", ""));
+        respond(successResponse().replace("\"verify_id\": \"665f1a2b3c4d5e6f7a8b9c0d\",", ""));
         BankVerificationResult r = provider.verify(req(ACCT, IFSC, HOLDER));
         assertThat(r.status()).isEqualTo(VerificationState.FAILED);
     }
@@ -211,7 +231,7 @@ class CrimeScanBankVerificationProviderTest {
     @Test
     @DisplayName("Missing beneficiary name -> FAILED; no invented name; nameMatch null")
     void missingBeneficiaryName() {
-        when(responseSpec.body(String.class)).thenReturn(successResponse().replace("\"full_name\": \"RAJESH KUMAR SHARMA\"", "\"full_name\": \"\""));
+        respond(successResponse().replace("\"full_name\": \"RAJESH KUMAR SHARMA\"", "\"full_name\": \"\""));
         BankVerificationResult r = provider.verify(req(ACCT, IFSC, HOLDER));
         assertThat(r.status()).isEqualTo(VerificationState.FAILED);
         assertThat(r.providerBeneficiaryName()).isNull();
@@ -225,7 +245,7 @@ class CrimeScanBankVerificationProviderTest {
                 { "_http_status_code":200, "verify_id":"v", "_response_data": { "status":"success", "timestamp":null, "transaction_id":null,
                   "data": { "status":true, "account_exists":true, "full_name":"RAJESH KUMAR SHARMA", "ifsc_details": { "bank":null, "branch":null } } } }
                 """;
-        when(responseSpec.body(String.class)).thenReturn(json);
+        respond(json);
         BankVerificationResult r = provider.verify(req(ACCT, IFSC, HOLDER));
         assertThat(r.status()).isEqualTo(VerificationState.VERIFIED);
         assertThat(r.transactionId()).isNull();
@@ -239,16 +259,16 @@ class CrimeScanBankVerificationProviderTest {
     @DisplayName("Provider timeout + network + server error + authorization failure + insufficient credits + 4xx/5xx: NOT verified; safe")
     void providerErrors() {
         // timeout
-        doThrow(new ResourceAccessException("read", new SocketTimeoutException("Read timed out"))).when(responseSpec).body(String.class);
+        throwOnResponse(new ResourceAccessException("read", new SocketTimeoutException("Read timed out")));
         BankVerificationResult t = provider.verify(req(ACCT, IFSC, HOLDER));
         assertThat(t.status()).isEqualTo(VerificationState.FAILED);   // NOT every provider exception invalid account
         assertThat(t.failureReason()).contains("PROVIDER_READ_TIMEOUT");
 
-        doThrow(new ResourceAccessException("x", new ConnectException("refused"))).when(responseSpec).body(String.class);
+        throwOnResponse(new ResourceAccessException("x", new ConnectException("refused")));
         provider.verify(req(ACCT, IFSC, HOLDER));
 
         // authorization failure
-        doThrow(httpError(401, "{\"_response_data\":{\"message\":\"Invalid auth token\"}}")).when(responseSpec).body(String.class);
+        throwOnResponse(httpError(401, "{\"_response_data\":{\"message\":\"Invalid auth token\"}}"));
         BankVerificationResult a = provider.verify(req(ACCT, IFSC, HOLDER));
         assertThat(a.status()).isEqualTo(VerificationState.FAILED);
         assertThat(a.failureReason()).contains("PROVIDER_AUTHENTICATION_FAILED");
@@ -256,28 +276,30 @@ class CrimeScanBankVerificationProviderTest {
         assertThat(a.failureReason()).doesNotContain(ACCT);    // no account number added
 
         // insufficient credits
-        doThrow(httpError(429, "{\"_response_data\":{\"message\":\"Insufficient credits\"}}")).when(responseSpec).body(String.class);
+        throwOnResponse(httpError(429, "{\"_response_data\":{\"message\":\"Insufficient credits\"}}"));
         assertThat(provider.verify(req(ACCT, IFSC, HOLDER)).failureReason()).contains("PROVIDER_INSUFFICIENT_CREDITS");
 
         // server error
-        doThrow(httpError(500, null)).when(responseSpec).body(String.class);
+        throwOnResponse(httpError(500, null));
         provider.verify(req(ACCT, IFSC, HOLDER));
-        doThrow(httpError(503, null)).when(responseSpec).body(String.class);
+        throwOnResponse(httpError(503, null));
         provider.verify(req(ACCT, IFSC, HOLDER));
     }
 
     @Test
     @DisplayName("Malformed JSON + empty + unexpected structure -> FAILED; no exception leak; NOT verified")
     void malformedAndUnexpected() {
-        when(responseSpec.body(String.class)).thenReturn("{not json");
+        respond("{not json");
         assertThat(provider.verify(req(ACCT, IFSC, HOLDER)).status()).isEqualTo(VerificationState.FAILED);
-        when(responseSpec.body(String.class)).thenReturn("");
+        respond("");
         assertThat(provider.verify(req(ACCT, IFSC, HOLDER)).status()).isEqualTo(VerificationState.FAILED);
-        when(responseSpec.body(String.class)).thenReturn("[]");
+        respond("[]");
         assertThat(provider.verify(req(ACCT, IFSC, HOLDER)).status()).isEqualTo(VerificationState.FAILED);
-        when(responseSpec.body(String.class)).thenReturn("{}");
-        assertThat(provider.verify(req(ACCT, IFSC, HOLDER)).status()).isEqualTo(VerificationState.FAILED);
-        when(responseSpec.body(String.class)).thenReturn("{\"_http_status_code\":200,\"_response_data\":{\"status\":\"success\"},\"verify_id\":\"x\"}");
+        respond("{}");
+        BankVerificationResult missingStatus = provider.verify(req(ACCT, IFSC, HOLDER));
+        assertThat(missingStatus.status()).isEqualTo(VerificationState.FAILED);
+        assertThat(missingStatus.failureReason()).contains(CrimeScanBankVerificationProvider.ERR_UNEXPECTED_RESPONSE);
+        respond("{\"_http_status_code\":200,\"_response_data\":{\"status\":\"success\"},\"verify_id\":\"x\"}");
         assertThat(provider.verify(req(ACCT, IFSC, HOLDER)).status()).isEqualTo(VerificationState.FAILED);
     }
 

@@ -13,7 +13,8 @@ import com.rttmt.modules.onboarding.repository.MerchantOnboardingStepProgressRep
 import com.rttmt.shared.exception.BusinessException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.mock.env.MockEnvironment;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -30,6 +31,7 @@ class SettlementBankServiceTest {
     private MerchantOnboardingRepository onboardingRepo;
     private MerchantOnboardingDetailsRepository detailsRepo;
     private MerchantOnboardingStepProgressRepository progressRepo;
+    private PlatformTransactionManager transactionManager;
     private SettlementBankService service;
     private MerchantOnboarding app;
     private MerchantOnboardingDetails details;
@@ -39,10 +41,9 @@ class SettlementBankServiceTest {
         onboardingRepo = mock(MerchantOnboardingRepository.class);
         detailsRepo = mock(MerchantOnboardingDetailsRepository.class);
         progressRepo = mock(MerchantOnboardingStepProgressRepository.class);
+        transactionManager = mock(PlatformTransactionManager.class);
+        when(transactionManager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
 
-        MockEnvironment env = new MockEnvironment();
-        env.setActiveProfiles("test");                 // local dev/testing profile; NOT production
-        BankAccountStorageGuard guard = new BankAccountStorageGuard(env);
         BankVerificationProvider provider = mock(BankVerificationProvider.class);
         when(provider.providerName()).thenReturn("CRIMESCAN");
         when(provider.verify(any())).thenAnswer(inv -> {
@@ -52,8 +53,8 @@ class SettlementBankServiceTest {
                     "TXN-TEST", Instant.parse("2026-01-01T00:00:00Z"), null, null, "success", null);
         });
 
-        service = new SettlementBankService(onboardingRepo, detailsRepo, progressRepo, provider, guard,
-                Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC));
+        service = new SettlementBankService(onboardingRepo, detailsRepo, progressRepo, provider,
+                Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC), transactionManager);
 
         app = new MerchantOnboarding();
         app.setId(1L);
@@ -81,7 +82,7 @@ class SettlementBankServiceTest {
     }
 
     @Test
-    void savesBankWithVerifiedVerificationAndAdvancesToStep8() {
+    void savesBankWithoutProfileConfigurationAfterVerifiedVerification() {
         SettlementBankResponse r = service.saveSettlementBank(app.getOnboardingReference(), req("123456789012", "123456789012"));
 
         // verified + unique reference
@@ -94,7 +95,7 @@ class SettlementBankServiceTest {
         assertEquals("CURRENT", r.accountType());
         assertEquals("Random Person", r.accountHolderName());   // not matched to company
 
-        // plaintext stored only in dev/test; confirmation NOT stored
+        // Account number is stored as plaintext; confirmation is NOT stored.
         assertEquals("123456789012", details.getBankDetails().getBankAccountNumber());
         assertEquals(VerificationState.VERIFIED.name(), details.getBankDetails().getBankVerificationStatus());
 

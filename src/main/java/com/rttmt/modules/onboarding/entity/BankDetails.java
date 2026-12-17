@@ -9,10 +9,9 @@ import lombok.NoArgsConstructor;
 /**
  * Embedded settlement bank value object. NOT a separate table. `@Embedded`.
  *
- * <p><b>TEMPORARY development-only exception:</b> `bank_account_number` stored
- * PLAINTEXT only in dev/test profile; NOT logged; NOT returned; production
- * must not use plaintext storage (see `BankAccountStorageGuard`).
- * `confirmation account number` NOT stored.
+ * <p>`bank_account_number` is stored as plaintext as required by the current
+ * Step 7 storage behavior, independent of Spring profiles. It is never logged
+ * and is masked in API responses. The confirmation value is not stored.
  */
 @Embeddable
 @Data
@@ -23,7 +22,7 @@ public class BankDetails {
     @Column(name = "bank_account_holder_legal_name", length = 255)
     private String bankAccountHolderLegalName;
 
-    /** TEMPORARY dev-only plaintext; not logged; not returned; production forbidden. */
+    /** Plaintext storage; never logged; only exposed as a masked API value. */
     @Column(name = "bank_account_number", length = 32)
     private String bankAccountNumber;
 

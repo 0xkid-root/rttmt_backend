@@ -106,8 +106,8 @@ class Step4CinAddressIsolationTest {
     @DisplayName("1. CIN verification returns registered address + Step4 not saved -> prefill `reg_address_line`; no new CrimeScan; provider original separate")
     void cinPrefillWhenStep4NotSaved() {
         MerchantOnboardingDetails d = cinDetails();
-        when(companyVerificationProvider.verifyCin(anyString(), anyString())).thenReturn(cinVerifiedWithAddress("UNIT NO.106, SIGNATURE TOWER, Jaipur, Rajasthan 302015"));
-        companyDetailsService.verifyCin(REF, BusinessEntityType.PRIVATE_LIMITED, CIN);
+        when(companyVerificationProvider.verifyCin(anyString(), org.mockito.ArgumentMatchers.isNull())).thenReturn(cinVerifiedWithAddress("UNIT NO.106, SIGNATURE TOWER, Jaipur, Rajasthan 302015"));
+        companyDetailsService.verifyCin(REF, CIN);
 
         // CIN provider original
         assertThat(d.getProviderRegisteredAddress()).isEqualTo("UNIT NO.106, SIGNATURE TOWER, Jaipur, Rajasthan 302015");
@@ -124,8 +124,8 @@ class Step4CinAddressIsolationTest {
     @DisplayName("2. CIN verification returns no address: no prefill; merchant can manually enter + save; provider original null")
     void noCinAddressManual() {
         MerchantOnboardingDetails d = cinDetails();
-        when(companyVerificationProvider.verifyCin(anyString(), anyString())).thenReturn(cinVerifiedWithAddress(null));
-        companyDetailsService.verifyCin(REF, BusinessEntityType.PRIVATE_LIMITED, CIN);
+        when(companyVerificationProvider.verifyCin(anyString(), org.mockito.ArgumentMatchers.isNull())).thenReturn(cinVerifiedWithAddress(null));
+        companyDetailsService.verifyCin(REF, CIN);
 
         assertThat(d.getProviderRegisteredAddress()).isNull();
         boolean blank = d.getRegisteredAddress() == null || d.getRegisteredAddress().getAddressLine() == null;
@@ -142,8 +142,8 @@ class Step4CinAddressIsolationTest {
     @DisplayName("3/4. Merchant edits CIN-prefilled address; saved; reopening returns edited not original CIN; provider original unchanged")
     void merchantEditsAndReopens() {
         MerchantOnboardingDetails d = cinDetails();
-        when(companyVerificationProvider.verifyCin(anyString(), anyString())).thenReturn(cinVerifiedWithAddress("PROVIDER ORIGINAL LINE, City, State 302015"));
-        companyDetailsService.verifyCin(REF, BusinessEntityType.PRIVATE_LIMITED, CIN);
+        when(companyVerificationProvider.verifyCin(anyString(), org.mockito.ArgumentMatchers.isNull())).thenReturn(cinVerifiedWithAddress("PROVIDER ORIGINAL LINE, City, State 302015"));
+        companyDetailsService.verifyCin(REF, CIN);
         String originalProvider = d.getProviderRegisteredAddress();
         String prefilledLine1 = d.getRegisteredAddress().getAddressLine();
 
@@ -169,15 +169,16 @@ class Step4CinAddressIsolationTest {
     @DisplayName("5. Repeated CIN verification does NOT overwrite merchant saved Step4; provider original remains separate")
     void repeatedCinDoesNotOverwrite() {
         MerchantOnboardingDetails d = cinDetails();
-        when(companyVerificationProvider.verifyCin(anyString(), anyString())).thenReturn(cinVerifiedWithAddress("PROVIDER ORIGINAL 1"));
-        companyDetailsService.verifyCin(REF, BusinessEntityType.PRIVATE_LIMITED, CIN);
+        when(companyVerificationProvider.verifyCin(anyString(), org.mockito.ArgumentMatchers.isNull())).thenReturn(cinVerifiedWithAddress("PROVIDER ORIGINAL 1"));
+        companyDetailsService.verifyCin(REF, CIN);
 
         AddressRequest merchant = addr("Merchant L1", "Merchant L2", "Merchant LM", "Mumbai", "Maharashtra", "400001");
         addressService.saveBusinessAddress(REF, new BusinessAddressRequest(merchant, null, true));
 
-        // repeat CIN verification (same CIN) returning perhaps new provider address
-        when(companyVerificationProvider.verifyCin(anyString(), anyString())).thenReturn(cinVerifiedWithAddress("PROVIDER ORIGINAL 2"));
-        companyDetailsService.verifyCin(REF, BusinessEntityType.PRIVATE_LIMITED, CIN);
+        // repeat CIN verification after marking prior result stale (FAILED) so retry calls provider
+        d.setRegistryVerificationStatus(com.rttmt.modules.onboarding.enums.RegistryVerificationStatus.FAILED);
+        when(companyVerificationProvider.verifyCin(anyString(), org.mockito.ArgumentMatchers.isNull())).thenReturn(cinVerifiedWithAddress("PROVIDER ORIGINAL 2"));
+        companyDetailsService.verifyCin(REF, CIN);
 
         assertThat(d.getRegisteredAddress().getAddressLine()).isEqualTo("Merchant L1");   // Step4 saved not reset
         assertThat(d.getRegisteredAddress().getCity()).isEqualTo("Mumbai");
@@ -192,8 +193,8 @@ class Step4CinAddressIsolationTest {
     void providerOriginalUnchangedAndFull() {
         MerchantOnboardingDetails d = cinDetails();
         String longAddress = "X".repeat(300) + " registered address";
-        when(companyVerificationProvider.verifyCin(anyString(), anyString())).thenReturn(cinVerifiedWithAddress(longAddress));
-        companyDetailsService.verifyCin(REF, BusinessEntityType.PRIVATE_LIMITED, CIN);
+        when(companyVerificationProvider.verifyCin(anyString(), org.mockito.ArgumentMatchers.isNull())).thenReturn(cinVerifiedWithAddress(longAddress));
+        companyDetailsService.verifyCin(REF, CIN);
         assertThat(d.getProviderRegisteredAddress()).isEqualTo(longAddress);   // full; not truncated
 
         addressService.saveBusinessAddress(REF, new BusinessAddressRequest(

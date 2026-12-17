@@ -105,6 +105,11 @@ public class MerchantOnboardingDetails extends AuditableEntity {
     @Column(name = "registry_verification_reference", length = 100)
     private String registryVerificationReference;
 
+    // Latest CIN verification attempt id; prevents stale provider responses from overwriting newer attempts.
+    @Column(name = "cin_verification_attempt_id", length = 36)
+    private String cinVerificationAttemptId;
+
+
     // registration number returned by provider; distinct from cin_number
     @Column(name = "company_registration_number", length = 50)
     private String companyRegistrationNumber;

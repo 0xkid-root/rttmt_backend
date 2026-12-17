@@ -17,7 +17,7 @@ public record CompanyDetailsResponse(
         String legalEntityName,
         LocalDate incorporationDate,
         String companyPanMasked,                // never full PAN
-        String gstin,
+        GstinDetailsResponse gstinDetails,     // nested persisted GSTIN verification; null if not verified
         RegistryVerificationStatus registryVerificationStatus,
         String companyStatus,                   // provider operational status; separate from verification outcome
         String registryProvider,
@@ -40,7 +40,7 @@ public record CompanyDetailsResponse(
 ) {
     public CompanyDetailsResponse withCompleted(boolean completed) {
         return new CompanyDetailsResponse(onboardingReference, entityType, cinNumber, legalEntityName, incorporationDate,
-                companyPanMasked, gstin, registryVerificationStatus, companyStatus, registryProvider, registryVerifiedAt,
+                companyPanMasked, gstinDetails, registryVerificationStatus, companyStatus, registryProvider, registryVerifiedAt,
                 registryVerificationReference, companyRegistrationNumber, companyCategory, classOfCompany,
                 companySubCategory, companyEmail, lastBalanceSheetDate, lastAgmDate, authorisedCapital, paidUpCapital,
                 industry, providerEntityType, directors, completed);
@@ -57,7 +57,7 @@ public record CompanyDetailsResponse(
                     dirs, false);
         }
         return new CompanyDetailsResponse(onboardingReference, d.getEntityType(), d.getCinNumber(), d.getLegalEntityName(),
-                d.getIncorporationDate(), maskPan(d), d.getGstin(), d.getRegistryVerificationStatus(), d.getCompanyStatus(),
+                d.getIncorporationDate(), maskPan(d), GstinDetailsResponse.from(d), d.getRegistryVerificationStatus(), d.getCompanyStatus(),
                 d.getRegistryProvider(), d.getRegistryVerifiedAt(), d.getRegistryVerificationReference(),
                 d.getCompanyRegistrationNumber(), d.getCompanyCategory(), d.getClassOfCompany(), d.getCompanySubCategory(),
                 d.getCompanyEmail(), d.getLastBalanceSheetDate(), d.getLastAgmDate(), d.getAuthorisedCapital(),

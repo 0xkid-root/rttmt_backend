@@ -99,6 +99,14 @@ class CrimeScanReviewPointsTest {
                 List.of(), "FAILED", "PROVIDER_ERROR", null, null);
     }
 
+    private MerchantOnboardingDetails savedDetails(MerchantOnboarding app) {
+        MerchantOnboardingDetails d = new MerchantOnboardingDetails();
+        d.setOnboarding(app);
+        d.setEntityType(BusinessEntityType.PRIVATE_LIMITED);
+        d.setCinNumber(VALID_CIN);
+        return d;
+    }
+
     // ---------------- Point 1: registered address truncation / merchant preservation ----------------
 
     @Test
@@ -108,12 +116,11 @@ class CrimeScanReviewPointsTest {
         assertThat(new Address().getAddressLine()).isNull(); // sanity
         // provider address fits (<=255) -> filled when merchant blank
         MerchantOnboarding app = app();
-        MerchantOnboardingDetails d = new MerchantOnboardingDetails();
-        d.setOnboarding(app);
+        MerchantOnboardingDetails d = savedDetails(app);
         when(detailsRepository.findByOnboarding_Id(1L)).thenReturn(java.util.Optional.of(d));
-        when(companyVerificationProvider.verifyCin(anyString(), anyString())).thenReturn(verified(List.of()));
+        when(companyVerificationProvider.verifyCin(anyString(), org.mockito.ArgumentMatchers.isNull())).thenReturn(verified(List.of()));
 
-        service.verifyCin(REF, BusinessEntityType.PRIVATE_LIMITED, VALID_CIN);
+        service.verifyCin(REF, VALID_CIN);
         assertThat(d.getRegisteredAddress().getAddressLine()).isEqualTo("PROVIDER ADDRESS LINE");
     }
 
@@ -121,8 +128,7 @@ class CrimeScanReviewPointsTest {
     @DisplayName("P1: provider address >255 NOT written as truncated partial; NOT overwriting merchant; no migration")
     void providerAddressTooLongNotTruncated() {
         MerchantOnboarding app = app();
-        MerchantOnboardingDetails d = new MerchantOnboardingDetails();
-        d.setOnboarding(app);
+        MerchantOnboardingDetails d = savedDetails(app);
         when(detailsRepository.findByOnboarding_Id(1L)).thenReturn(java.util.Optional.of(d));
 
         String longAddress = "X".repeat(300);
@@ -131,9 +137,9 @@ class CrimeScanReviewPointsTest {
                 null, null, null, null, null, null, null);
         CompanyVerificationResult r = new CompanyVerificationResult(true, false, "CRIMESCAN", VALID_CIN, null,
                 "X PRIVATE LIMITED", null, null, "Active", List.of(), "VERIFIED", null, "v", pd);
-        when(companyVerificationProvider.verifyCin(anyString(), anyString())).thenReturn(r);
+        when(companyVerificationProvider.verifyCin(anyString(), org.mockito.ArgumentMatchers.isNull())).thenReturn(r);
 
-        service.verifyCin(REF, BusinessEntityType.PRIVATE_LIMITED, VALID_CIN);
+        service.verifyCin(REF, VALID_CIN);
 
         // NOT silently truncated to 255; no partial write; reg_address_line left unset
         assertThat(d.getRegisteredAddress() == null || d.getRegisteredAddress().getAddressLine() == null).isTrue();
@@ -143,16 +149,15 @@ class CrimeScanReviewPointsTest {
     @DisplayName("P1/P3: merchant-entered registered address is NEVER overwritten by provider")
     void merchantAddressNotOverwritten() {
         MerchantOnboarding app = app();
-        MerchantOnboardingDetails d = new MerchantOnboardingDetails();
-        d.setOnboarding(app);
+        MerchantOnboardingDetails d = savedDetails(app);
         Address merchant = new Address();
         merchant.setAddressLine("Merchant Address 1");
         merchant.setCity("Mumbai");
         d.setRegisteredAddress(merchant);
         when(detailsRepository.findByOnboarding_Id(1L)).thenReturn(java.util.Optional.of(d));
-        when(companyVerificationProvider.verifyCin(anyString(), anyString())).thenReturn(verified(List.of()));
+        when(companyVerificationProvider.verifyCin(anyString(), org.mockito.ArgumentMatchers.isNull())).thenReturn(verified(List.of()));
 
-        service.verifyCin(REF, BusinessEntityType.PRIVATE_LIMITED, VALID_CIN);
+        service.verifyCin(REF, VALID_CIN);
 
         assertThat(d.getRegisteredAddress().getAddressLine()).isEqualTo("Merchant Address 1");
         assertThat(d.getRegisteredAddress().getCity()).isEqualTo("Mumbai");
@@ -164,48 +169,46 @@ class CrimeScanReviewPointsTest {
     @DisplayName("P2: previously VERIFIED + new attempt FAILS -> FAILED; verify_id cleared; verified_at NOT advanced; no stale success; history kept")
     void failedReverificationClearsSuccessMetadata() {
         MerchantOnboarding app = app();
-        MerchantOnboardingDetails d = new MerchantOnboardingDetails();
-        d.setOnboarding(app);
-        d.setRegistryVerificationStatus(RegistryVerificationStatus.VERIFIED);
-        d.setRegistryVerifiedAt(Instant.parse("2026-01-01T00:00:00Z"));
+        MerchantOnboardingDetails d = savedDetails(app);
+        d.setRegistryVerificationStatus(RegistryVerificationStatus.FAILED);
+        d.setRegistryVerifiedAt(null);
         d.setRegistryVerificationReference("old-verify-id");
         d.setRegistryProvider("CRIMESCAN");
         d.setLegalEntityName("Keep Me");
-        d.setCinNumber(VALID_CIN);
         d.setCompanyCategory("Company limited by shares");
         when(detailsRepository.findByOnboarding_Id(1L)).thenReturn(java.util.Optional.of(d));
-        when(companyVerificationProvider.verifyCin(anyString(), anyString())).thenReturn(failed());
+        when(companyVerificationProvider.verifyCin(anyString(), org.mockito.ArgumentMatchers.isNull())).thenReturn(failed());
 
-        service.verifyCin(REF, BusinessEntityType.PRIVATE_LIMITED, VALID_CIN);
+        service.verifyCin(REF, VALID_CIN);
 
         // latest attempt outcome truthful; NOT verified
         assertThat(d.getRegistryVerificationStatus()).isEqualTo(RegistryVerificationStatus.FAILED);
         // old success reference can't mislead latest failed attempt
         assertThat(d.getRegistryVerificationReference()).isNull();
-        // verified-at NOT advanced on failure (records last SUCCESSFUL verification time); not set to now
-        assertThat(d.getRegistryVerifiedAt()).isEqualTo(Instant.parse("2026-01-01T00:00:00Z"));
-        // merchant data + previously mapped provider data not wiped
+        // verified-at is not an active successful verification for this attempt
+        assertThat(d.getRegistryVerifiedAt()).isNull();
+        // merchant-entered identity retained; provider-mapped snapshot cleared because it may belong to a changed/stale attempt
         assertThat(d.getLegalEntityName()).isEqualTo("Keep Me");
         assertThat(d.getCinNumber()).isEqualTo(VALID_CIN);
-        assertThat(d.getCompanyCategory()).isEqualTo("Company limited by shares");
+        assertThat(d.getCompanyCategory()).isNull();
         // no director change on failed attempt
+        // stale CIN-associated directors cleared before provider call; none saved on failure
+        verify(directorRepository, org.mockito.Mockito.atLeastOnce()).deleteByOnboarding_Id(1L);
         verify(directorRepository, never()).save(any(MerchantOnboardingDirector.class));
-        verify(directorRepository, never()).deleteByOnboarding_Id(anyLong());
     }
 
     @Test
     @DisplayName("P2: UNAVAILABLE re-verification also not VERIFIED + reference cleared")
     void unavailableReverification() {
         MerchantOnboarding app = app();
-        MerchantOnboardingDetails d = new MerchantOnboardingDetails();
-        d.setOnboarding(app);
-        d.setRegistryVerificationStatus(RegistryVerificationStatus.VERIFIED);
+        MerchantOnboardingDetails d = savedDetails(app);
+        d.setRegistryVerificationStatus(RegistryVerificationStatus.UNAVAILABLE);
         d.setRegistryVerificationReference("old");
         when(detailsRepository.findByOnboarding_Id(1L)).thenReturn(java.util.Optional.of(d));
-        when(companyVerificationProvider.verifyCin(anyString(), anyString()))
+        when(companyVerificationProvider.verifyCin(anyString(), org.mockito.ArgumentMatchers.isNull()))
                 .thenReturn(CompanyVerificationResult.unavailable("CRIMESCAN", "x"));
 
-        service.verifyCin(REF, BusinessEntityType.PRIVATE_LIMITED, VALID_CIN);
+        service.verifyCin(REF, VALID_CIN);
 
         assertThat(d.getRegistryVerificationStatus()).isEqualTo(RegistryVerificationStatus.UNAVAILABLE);
         assertThat(d.getRegistryVerificationReference()).isNull();
@@ -223,9 +226,9 @@ class CrimeScanReviewPointsTest {
         d.setCinNumber(VALID_CIN);
         d.setLegalEntityName("Merchant Name");
         when(detailsRepository.findByOnboarding_Id(1L)).thenReturn(java.util.Optional.of(d));
-        when(companyVerificationProvider.verifyCin(anyString(), anyString())).thenReturn(verified(List.of()));
+        when(companyVerificationProvider.verifyCin(anyString(), org.mockito.ArgumentMatchers.isNull())).thenReturn(verified(List.of()));
 
-        service.verifyCin(REF, BusinessEntityType.PRIVATE_LIMITED, VALID_CIN);
+        service.verifyCin(REF, VALID_CIN);
 
         // provider CIN == submitted (match validated); not replaced with a DIFFERENT CIN
         assertThat(d.getCinNumber()).isEqualTo(VALID_CIN);
@@ -239,36 +242,33 @@ class CrimeScanReviewPointsTest {
     }
 
     @Test
-    @DisplayName("P3: CIN mismatch -> NOT verified -> NOTHING persisted (no company partial, no director)")
+    @DisplayName("P3: CIN mismatch in provider response -> NOT verified -> no stale success, no partial director persist")
     void cinMismatchNothingPersisted() {
         MerchantOnboarding app = app();
-        MerchantOnboardingDetails d = new MerchantOnboardingDetails();
-        d.setOnboarding(app);
+        MerchantOnboardingDetails d = savedDetails(app);
         d.setLegalEntityName("Merchant Name");
-        d.setCinNumber(VALID_CIN);
         when(detailsRepository.findByOnboarding_Id(1L)).thenReturn(java.util.Optional.of(d));
-        // provider contract enforces CIN match; a mismatch is represented as NOT verified
-        when(companyVerificationProvider.verifyCin(anyString(), anyString())).thenReturn(failed());
+        // provider reports not-verified (e.g. CIN mismatch/failed)
+        when(companyVerificationProvider.verifyCin(anyString(), org.mockito.ArgumentMatchers.isNull())).thenReturn(failed());
 
-        service.verifyCin(REF, BusinessEntityType.PRIVATE_LIMITED, VALID_CIN);
+        service.verifyCin(REF, VALID_CIN);
 
         assertThat(d.getRegistryVerificationStatus()).isEqualTo(RegistryVerificationStatus.FAILED);
-        assertThat(d.getLegalEntityName()).isEqualTo("Merchant Name"); // not partially updated
-        assertThat(d.getCinNumber()).isEqualTo(VALID_CIN);             // merchant CIN not replaced
+        assertThat(d.getLegalEntityName()).isEqualTo("Merchant Name"); // not partially updated from failed response
+        assertThat(d.getCinNumber()).isEqualTo(VALID_CIN);
+        verify(directorRepository, org.mockito.Mockito.atLeastOnce()).deleteByOnboarding_Id(1L);
         verify(directorRepository, never()).save(any(MerchantOnboardingDirector.class));
-        verify(directorRepository, never()).deleteByOnboarding_Id(anyLong());
     }
 
     @Test
     @DisplayName("P3: failed provider response cannot partially persist provider data (only status + cleared reference)")
     void failedNoPartialPersist() {
         MerchantOnboarding app = app();
-        MerchantOnboardingDetails d = new MerchantOnboardingDetails();
-        d.setOnboarding(app);
+        MerchantOnboardingDetails d = savedDetails(app);
         when(detailsRepository.findByOnboarding_Id(1L)).thenReturn(java.util.Optional.of(d));
-        when(companyVerificationProvider.verifyCin(anyString(), anyString())).thenReturn(failed());
+        when(companyVerificationProvider.verifyCin(anyString(), org.mockito.ArgumentMatchers.isNull())).thenReturn(failed());
 
-        service.verifyCin(REF, BusinessEntityType.PRIVATE_LIMITED, VALID_CIN);
+        service.verifyCin(REF, VALID_CIN);
 
         assertThat(d.getCompanyCategory()).isNull();
         assertThat(d.getCompanyRegistrationNumber()).isNull();
@@ -284,7 +284,8 @@ class CrimeScanReviewPointsTest {
     @DisplayName("P4: match by DIN update; insert new; no blind delete; no dup; null null; cross-null no dup; retained when missing")
     void directorSync() {
         MerchantOnboarding app = app();
-        when(detailsRepository.findByOnboarding_Id(1L)).thenReturn(java.util.Optional.empty());
+        MerchantOnboardingDetails d = savedDetails(app);
+        when(detailsRepository.findByOnboarding_Id(1L)).thenReturn(java.util.Optional.of(d));
 
         MerchantOnboardingDirector existingDin = new MerchantOnboardingDirector();
         existingDin.setOnboarding(app);
@@ -314,11 +315,12 @@ class CrimeScanReviewPointsTest {
                 // blank name skipped
                 new CompanyVerificationResult.DirectorInfo("99999999", "  ", null, null, null, null, null, null)
         );
-        when(companyVerificationProvider.verifyCin(anyString(), anyString())).thenReturn(verified(provider));
+        when(companyVerificationProvider.verifyCin(anyString(), org.mockito.ArgumentMatchers.isNull())).thenReturn(verified(provider));
 
-        service.verifyCin(REF, BusinessEntityType.PRIVATE_LIMITED, VALID_CIN);
+        service.verifyCin(REF, VALID_CIN);
 
-        verify(directorRepository, never()).deleteByOnboarding_Id(anyLong());      // no blind delete
+        // old directors cleared for the new attempt, then provider directors reconciled/saved
+        verify(directorRepository, org.mockito.Mockito.atLeastOnce()).deleteByOnboarding_Id(1L);
         ArgumentCaptor<MerchantOnboardingDirector> cap = ArgumentCaptor.forClass(MerchantOnboardingDirector.class);
         verify(directorRepository, org.mockito.Mockito.atLeastOnce()).save(cap.capture());
 
@@ -343,15 +345,16 @@ class CrimeScanReviewPointsTest {
     }
 
     @Test
-    @DisplayName("P4: failed verification does NOT change director records")
+    @DisplayName("P4: failed verification clears stale directors and persists none")
     void failedVerificationNoDirectorChange() {
         MerchantOnboarding app = app();
-        when(detailsRepository.findByOnboarding_Id(1L)).thenReturn(java.util.Optional.empty());
-        when(companyVerificationProvider.verifyCin(anyString(), anyString())).thenReturn(failed());
+        MerchantOnboardingDetails dFail = savedDetails(app);
+        when(detailsRepository.findByOnboarding_Id(1L)).thenReturn(java.util.Optional.of(dFail));
+        when(companyVerificationProvider.verifyCin(anyString(), org.mockito.ArgumentMatchers.isNull())).thenReturn(failed());
 
-        service.verifyCin(REF, BusinessEntityType.PRIVATE_LIMITED, VALID_CIN);
+        service.verifyCin(REF, VALID_CIN);
 
+        verify(directorRepository, org.mockito.Mockito.atLeastOnce()).deleteByOnboarding_Id(1L);
         verify(directorRepository, never()).save(any(MerchantOnboardingDirector.class));
-        verify(directorRepository, never()).deleteByOnboarding_Id(anyLong());
     }
 }

@@ -15,8 +15,10 @@ import com.rttmt.shared.exception.BusinessException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 import org.mockito.ArgumentCaptor;
-import org.springframework.mock.env.MockEnvironment;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -39,6 +41,7 @@ class SettlementBankPennyDropServiceTest {
     private MerchantOnboardingRepository onboardingRepo;
     private MerchantOnboardingDetailsRepository detailsRepo;
     private MerchantOnboardingStepProgressRepository progressRepo;
+    private PlatformTransactionManager transactionManager;
     private BankVerificationProvider provider;
     private SettlementBankService service;
     private MerchantOnboarding app;
@@ -49,13 +52,13 @@ class SettlementBankPennyDropServiceTest {
         onboardingRepo = mock(MerchantOnboardingRepository.class);
         detailsRepo = mock(MerchantOnboardingDetailsRepository.class);
         progressRepo = mock(MerchantOnboardingStepProgressRepository.class);
+        transactionManager = mock(PlatformTransactionManager.class);
+        when(transactionManager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
         provider = mock(BankVerificationProvider.class);
         when(provider.providerName()).thenReturn("CRIMESCAN");
 
-        MockEnvironment env = new MockEnvironment(); env.setActiveProfiles("test");
-        BankAccountStorageGuard guard = new BankAccountStorageGuard(env);
         Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
-        service = new SettlementBankService(onboardingRepo, detailsRepo, progressRepo, provider, guard, clock);
+        service = new SettlementBankService(onboardingRepo, detailsRepo, progressRepo, provider, clock, transactionManager);
 
         app = new MerchantOnboarding();
         app.setId(1L); app.setOnboardingReference(REF); app.setStatus(OnboardingStatus.DRAFT);
@@ -145,6 +148,9 @@ class SettlementBankPennyDropServiceTest {
         assertThat(cap.getValue().accountNumber()).isEqualTo("003701000012345");
         assertThat(cap.getValue().ifsc()).isEqualTo("HDFC0000370");
         // provider record has no confirmation field; nothing else forwarded
+        InOrder order = inOrder(provider, detailsRepo);
+        order.verify(provider).verify(any());
+        order.verify(detailsRepo).save(details);
 
         MerchantOnboardingStepProgress p = app.getStepProgress().stream().filter(x -> x.getStepNumber() == OnboardingSteps.SETTLEMENT_BANK_STEP).findFirst().orElseThrow();
         assertThat(p.getStepStatus()).isEqualTo(OnboardingStepStatus.COMPLETED);
@@ -189,24 +195,14 @@ class SettlementBankPennyDropServiceTest {
     // ---------------- failed verification ----------------
 
     @Test
-    @DisplayName("Provider FAILED + verify + no partial + not progress + verify_id cleared + provider fields clear; clear failure; retry-safe")
+    @DisplayName("Provider failure persists neither a new account nor partial verification data; explicit retry may succeed")
     void providerFailed() {
         when(provider.verify(any())).thenReturn(failed());
         assertThatThrownBy(() -> service.saveSettlementBank(REF, req()))
                 .isInstanceOf(BusinessException.class).hasMessageContaining("Invalid account");
-        BankDetails b = details.getBankDetails();
-        assertThat(b.getBankVerificationStatus()).isEqualTo(VerificationState.FAILED.name());
-        assertThat(b.getBankVerificationReference()).isNull();   // stale verify_id cleared
-        assertThat(b.getBankVerifiedAt()).isNull();              // never verified; not advanced
-        assertThat(b.getBankProviderBeneficiaryName()).isNull();
-        assertThat(b.getBankNameMatch()).isNull();
-        assertThat(b.getBankAccountExists()).isNull();
-        assertThat(b.getBankTransactionId()).isNull();
-        assertThat(b.getBankProviderTimestamp()).isNull();
-        assertThat(b.getBankVerificationFailureReason()).contains("Invalid account");
-        // merchant-entered current bank data persisted for retry; provider UNVERIFIED data NOT persisted
-        assertThat(b.getBankAccountNumber()).isEqualTo("003701000012345");   // current merchant value; masked in API
-        assertThat(b.getBankName()).isEqualTo("HDFC Bank");                  // not provider bank
+        assertThat(details.getBankDetails()).isNull();
+        verify(detailsRepo, never()).save(any());
+        verify(onboardingRepo, never()).save(any());
         assertThat(app.getStepProgress().stream().noneMatch(x -> x.getStepNumber() == OnboardingSteps.SETTLEMENT_BANK_STEP && x.getStepStatus() == OnboardingStepStatus.COMPLETED)).isTrue();
 
         // retry after failed request (explicit; no auto retry); provider called again; then success
@@ -217,40 +213,66 @@ class SettlementBankPennyDropServiceTest {
     }
 
     @Test
-    @DisplayName("UNAVAILABLE provider + malformed + name mismatch + provider errors scenarios -> FAILED/UNAVAILABLE not VERIFIED; nothing extra")
+    @DisplayName("Unavailable provider and beneficiary mismatch leave the active bank account untouched")
     void providerFailureVariants() {
+        BankDetails previous = verifiedBank();
+        details.setBankDetails(previous);
         // name mismatch
         when(provider.verify(any())).thenReturn(new BankVerificationResult(VerificationState.FAILED, "CRIMESCAN", "v", null,
                 "SOMEONE ELSE", false, true, null, null, null, null, "success", "BENEFICIARY_NAME_MISMATCH"));
         assertThatThrownBy(() -> service.saveSettlementBank(REF, req())).isInstanceOf(BusinessException.class);
-        assertThat(details.getBankDetails().getBankVerificationStatus()).isEqualTo(VerificationState.FAILED.name());
+        assertThat(details.getBankDetails()).isSameAs(previous);
 
         // unavailable
         reset(provider); when(provider.providerName()).thenReturn("CRIMESCAN");
         when(provider.verify(any())).thenReturn(new BankVerificationResult(VerificationState.UNAVAILABLE, "CRIMESCAN", null, null,
                 null, null, null, null, null, null, null, null, "Bank verification provider is unavailable."));
         assertThatThrownBy(() -> service.saveSettlementBank(REF, req())).isInstanceOf(BusinessException.class);
-        assertThat(details.getBankDetails().getBankVerificationStatus()).isEqualTo(VerificationState.UNAVAILABLE.name());
+        assertThat(details.getBankDetails()).isSameAs(previous);
+        verify(detailsRepo, never()).save(any());
     }
 
-    // ---------------- re-verification + invalidation ----------------
+    @Test
+    @DisplayName("Unsuccessful provider business status and unexpected response never replace the active account")
+    void providerBusinessAndUnexpectedFailuresPreserveExistingAccount() {
+        BankDetails previous = verifiedBank();
+        details.setBankDetails(previous);
+        for (String reason : new String[]{
+                "PROVIDER_ERROR: Provider returned unsuccessful business status.",
+                "PROVIDER_UNEXPECTED_RESPONSE: Bank verification provider returned an unsuccessful status."
+        }) {
+            reset(provider);
+            when(provider.verify(any())).thenReturn(new BankVerificationResult(VerificationState.FAILED, "CRIMESCAN",
+                    "failed-attempt", null, null, null, null, null, null, null, null, "failed", reason));
+
+            assertThatThrownBy(() -> service.saveSettlementBank(REF, req()))
+                    .isInstanceOf(BusinessException.class)
+                    .hasMessageContaining(reason.substring(0, reason.indexOf(':')));
+            assertThat(details.getBankDetails()).isSameAs(previous);
+        }
+        verify(detailsRepo, never()).save(any());
+        verify(onboardingRepo, never()).save(any());
+    }
+
+    // ---------------- replacement ----------------
 
     @Test
-    @DisplayName("Account number change invalidates previous verification; re-verify uses CURRENT; old verify_id not reused; old verified_at not advanced on failed; no provider auto on GET")
-    void accountNumberChangeInvalidates() {
-        details.setBankDetails(verifiedBank());
-        // provider FAILED for changed account
+    @DisplayName("Failed account replacement preserves the previous verified account and metadata")
+    void failedAccountReplacementPreservesPreviousVerifiedAccount() {
+        BankDetails previous = verifiedBank();
+        details.setBankDetails(previous);
         when(provider.verify(any())).thenReturn(failed());
         String newAcct = "222222222222";
         assertThatThrownBy(() -> service.saveSettlementBank(REF, new SettlementBankService.SettlementBankRequest(
                 "RAJESH KUMAR SHARMA", newAcct, newAcct, "HDFC0000370", "HDFC Bank", null, "CURRENT"))).isInstanceOf(BusinessException.class);
-        BankDetails b = details.getBankDetails();
-        assertThat(b.getBankAccountNumber()).isEqualTo(newAcct);      // current saved
-        assertThat(b.getBankVerificationStatus()).isEqualTo(VerificationState.FAILED.name());   // old VERIFIED not retained
-        assertThat(b.getBankVerificationReference()).isNull();        // old verify_id cleared
-        assertThat(b.getBankVerifiedAt()).isEqualTo(OLD);             // last success timestamp not advanced; not reset by merchant change path? verification attempt on change failed
-        // no old success metadata misrepresenting new details
-        assertThat(b.getBankVerificationReference()).isNotEqualTo("old-verify-id");
+        assertThat(details.getBankDetails()).isSameAs(previous);
+        assertThat(previous.getBankAccountNumber()).isEqualTo("111111111111");
+        assertThat(previous.getBankVerificationStatus()).isEqualTo(VerificationState.VERIFIED.name());
+        assertThat(previous.getBankVerificationReference()).isEqualTo("old-verify-id");
+        assertThat(previous.getBankVerifiedAt()).isEqualTo(OLD);
+        assertThat(previous.getBankProviderBeneficiaryName()).isEqualTo("OLD NAME");
+        assertThat(previous.getBankTransactionId()).isEqualTo("OLD-TXN");
+        verify(detailsRepo, never()).save(any());
         // provider received CURRENT account number + IFSC
         ArgumentCaptor<BankVerificationRequest> cap = ArgumentCaptor.forClass(BankVerificationRequest.class);
         verify(provider).verify(cap.capture());
@@ -259,14 +281,27 @@ class SettlementBankPennyDropServiceTest {
     }
 
     @Test
-    @DisplayName("IFSC change invalidates previous verification; current IFSC used; old verified reference not reused")
-    void ifscChangeInvalidates() {
-        details.setBankDetails(verifiedBank());
+    @DisplayName("Successful replacement is persisted only after provider verification")
+    void successfulReplacementOccursAfterVerification() {
+        BankDetails previous = verifiedBank();
+        details.setBankDetails(previous);
         when(provider.verify(any())).thenReturn(verified());
-        service.saveSettlementBank(REF, new SettlementBankService.SettlementBankRequest("RAJESH KUMAR SHARMA", "111111111111", "111111111111", "ICIC0001234", "HDFC Bank", null, "CURRENT"));
+        String replacementAccount = "222222222222";
+        service.saveSettlementBank(REF, new SettlementBankService.SettlementBankRequest(
+                "RAJESH KUMAR SHARMA", replacementAccount, replacementAccount, "ICIC0001234", "HDFC Bank", null, "CURRENT"));
+        BankDetails replacement = details.getBankDetails();
+        assertThat(replacement).isNotSameAs(previous);
+        assertThat(replacement.getBankAccountNumber()).isEqualTo(replacementAccount);
+        assertThat(replacement.getBankVerificationStatus()).isEqualTo(VerificationState.VERIFIED.name());
+        assertThat(replacement.getBankVerificationReference()).isEqualTo("verify-123");
+
         ArgumentCaptor<BankVerificationRequest> cap = ArgumentCaptor.forClass(BankVerificationRequest.class);
         verify(provider).verify(cap.capture());
+        assertThat(cap.getValue().accountNumber()).isEqualTo(replacementAccount);
         assertThat(cap.getValue().ifsc()).isEqualTo("ICIC0001234");
+        InOrder order = inOrder(provider, detailsRepo);
+        order.verify(provider).verify(any());
+        order.verify(detailsRepo).save(details);
     }
 
     @Test
@@ -285,12 +320,28 @@ class SettlementBankPennyDropServiceTest {
     @Test
     @DisplayName("Verification cannot be bypassed; old VERIFIED can't remain when provider call + change + provider FAILED; only explicit re-verify")
     void cannotReuseOldForChanged() {
-        details.setBankDetails(verifiedBank());
+        BankDetails previous = verifiedBank();
+        details.setBankDetails(previous);
         when(provider.verify(any())).thenReturn(failed());
         String newIfsc = "ICIC0001234"; String acct = "111111111111";
         assertThatThrownBy(() -> service.saveSettlementBank(REF, new SettlementBankService.SettlementBankRequest(
                 "RAJESH KUMAR SHARMA", acct, acct, newIfsc, "HDFC Bank", null, "CURRENT"))).isInstanceOf(BusinessException.class);
-        assertThat(details.getBankDetails().getBankVerificationStatus()).isNotEqualTo(VerificationState.VERIFIED.name());
+        assertThat(details.getBankDetails()).isSameAs(previous);
+        assertThat(previous.getBankVerificationStatus()).isEqualTo(VerificationState.VERIFIED.name());
+    }
+
+    @Test
+    @DisplayName("Concurrent onboarding update during provider call is detected before persistence")
+    void concurrentUpdateDuringVerificationIsRejected() {
+        when(provider.verify(any())).thenAnswer(invocation -> {
+            app.setVersion(app.getVersion() + 1);
+            return verified();
+        });
+
+        assertThatThrownBy(() -> service.saveSettlementBank(REF, req()))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("changed during bank verification");
+        verify(detailsRepo, never()).save(any());
     }
 
     @Test
@@ -313,7 +364,7 @@ class SettlementBankPennyDropServiceTest {
     @Test
     @DisplayName("Unknown onboarding reference + non-editable; no provider; no partial")
     void unknownAndNonEditable() {
-        when(onboardingRepo.findByOnboardingReferenceForUpdate(REF)).thenReturn(Optional.empty());
+        when(onboardingRepo.findByOnboardingReference(REF)).thenReturn(Optional.empty());
         assertThatThrownBy(() -> service.saveSettlementBank(REF, req())).isInstanceOf(com.rttmt.shared.exception.ResourceNotFoundException.class);
         verify(provider, never()).verify(any());
     }
