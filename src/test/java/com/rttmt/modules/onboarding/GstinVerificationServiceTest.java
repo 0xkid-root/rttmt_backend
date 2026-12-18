@@ -36,6 +36,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -242,7 +243,7 @@ class GstinVerificationServiceTest {
     @Test
     @DisplayName("Unknown onboarding reference -> NOT_FOUND; no provider call")
     void unknownReference() {
-        when(onboardingRepository.findByOnboardingReference(REF)).thenReturn(Optional.empty());
+        when(onboardingRepository.findByOnboardingReferenceForUpdate(REF)).thenReturn(Optional.empty());
         assertThatThrownBy(() -> service.verifyGstin(REF, GSTIN, auth(EMAIL))).isInstanceOf(com.rttmt.shared.exception.ResourceNotFoundException.class);
         verify(gstinVerificationProvider, never()).verifyGstin(anyString());
     }
@@ -334,8 +335,6 @@ class GstinVerificationServiceTest {
         MerchantOnboardingDetails secondDetails = new MerchantOnboardingDetails();
         secondDetails.setOnboarding(second);
 
-        when(onboardingRepository.findByOnboardingReference("RTTMT-ONB-OTHER"))
-                .thenReturn(Optional.of(second));
         when(onboardingRepository.findByOnboardingReferenceForUpdate("RTTMT-ONB-OTHER"))
                 .thenReturn(Optional.of(second));
         when(detailsRepository.findByOnboarding_Id(2L)).thenReturn(Optional.of(secondDetails));
@@ -347,6 +346,52 @@ class GstinVerificationServiceTest {
         assertThat(firstDetails.getGstinVerifiedGstin()).isEqualTo(GSTIN);
         assertThat(secondDetails.getGstinVerifiedGstin()).isEqualTo(GSTIN);
         assertThat(firstDetails).isNotSameAs(secondDetails);
+        verify(gstinVerificationProvider, times(2)).verifyGstin(GSTIN);
+    }
+
+    @Test
+    @DisplayName("Repeating the same VERIFIED GSTIN reuses persisted details and does not call CrimeScan again")
+    void reusesSameVerifiedGstin() {
+        MerchantOnboarding app = app(OnboardingStatus.DRAFT);
+        MerchantOnboardingDetails d = details(app);
+        d.setGstinVerificationStatus(RegistryVerificationStatus.VERIFIED);
+        d.setGstinVerifiedGstin(GSTIN);
+        d.setGstinVerificationReference("saved-reference");
+
+        var response = service.verifyGstin(REF, GSTIN, auth(EMAIL));
+
+        assertThat(response.gstinVerificationReference()).isEqualTo("saved-reference");
+        verify(gstinVerificationProvider, never()).verifyGstin(anyString());
+    }
+
+    @Test
+    @DisplayName("A PENDING duplicate request is rejected without another provider call")
+    void duplicatePendingRequestIsRejected() {
+        MerchantOnboarding app = app(OnboardingStatus.DRAFT);
+        MerchantOnboardingDetails d = details(app);
+        d.setGstinVerificationStatus(RegistryVerificationStatus.PENDING);
+        d.setUpdatedAt(java.time.Instant.now());
+
+        assertThatThrownBy(() -> service.verifyGstin(REF, GSTIN, auth(EMAIL)))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("already in progress");
+        verify(gstinVerificationProvider, never()).verifyGstin(anyString());
+    }
+
+    @Test
+    @DisplayName("Failed verification can be retried")
+    void failedVerificationCanBeRetried() {
+        MerchantOnboarding app = app(OnboardingStatus.DRAFT);
+        MerchantOnboardingDetails d = details(app);
+        d.setGstinVerificationStatus(RegistryVerificationStatus.FAILED);
+        when(gstinVerificationProvider.verifyGstin(GSTIN))
+                .thenReturn(gstinFailed())
+                .thenReturn(gstinSuccess());
+
+        service.verifyGstin(REF, GSTIN, auth(EMAIL));
+        service.verifyGstin(REF, GSTIN, auth(EMAIL));
+
+        verify(gstinVerificationProvider, times(2)).verifyGstin(GSTIN);
     }
 
     // ---------------- Point 3: goods_details + service_details incl empty arrays + nullable ----------------

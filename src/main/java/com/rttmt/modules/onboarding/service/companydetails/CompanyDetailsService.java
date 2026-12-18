@@ -244,7 +244,8 @@ public class CompanyDetailsService {
         }
     }
 
-public CompanyDetailsResponse saveCompanyDetails(
+    @Transactional
+    public CompanyDetailsResponse saveCompanyDetails(
             String onboardingReference,
             CompanyDetailsRequest request) {
 

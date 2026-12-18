@@ -49,6 +49,8 @@ public class GstinVerificationService {
     public static final String GSTIN_MISMATCH = "GSTIN_MISMATCH";   // retained for compatibility
     public static final String GSTIN_NOT_SAVED = "GSTIN_NOT_SAVED"; // retained for compatibility
 
+    private static final java.time.Duration PENDING_ATTEMPT_RECOVERY_TIMEOUT = java.time.Duration.ofMinutes(2);
+
     private final MerchantOnboardingRepository onboardingRepository;
     private final MerchantOnboardingDetailsRepository detailsRepository;
     private final GstinVerificationProvider gstinVerificationProvider;
@@ -74,24 +76,85 @@ public class GstinVerificationService {
      * failure; no rework of CIN/steps.
      */
     public GstinVerificationResponse verifyGstin(String onboardingReference, String gstinNumber, Authentication authentication) {
-        // ---- Phase 1: short read tx; ownership + editable + validate; release before slow provider call ----
-        String gstin = transactionTemplate.execute(status -> readVerificationContext(onboardingReference, gstinNumber, authentication));
+        GstinVerificationDecision decision = transactionTemplate.execute(
+                status -> beginOrResolveGstinVerification(onboardingReference, gstinNumber, authentication));
+
+        if (decision == null) {
+            throw new BusinessException("GSTIN_VERIFICATION_START_FAILED",
+                    "Unable to start GSTIN verification.", HttpStatus.CONFLICT);
+        }
+        if (decision.response() != null) {
+            return decision.response();
+        }
 
         // provider OUTSIDE any transaction/row lock; no automatic retry
-        GstinVerificationResult result = gstinVerificationProvider.verifyGstin(gstin);
+        GstinVerificationResult result = gstinVerificationProvider.verifyGstin(decision.gstin());
 
         // ---- Phase 2: NEW tx; re-lock; re-check ownership + editable; persist safely ----
-        return transactionTemplate.execute(status -> persistVerification(onboardingReference, gstin, result, authentication));
+        return transactionTemplate.execute(status ->
+                persistVerification(onboardingReference, decision.gstin(), result, authentication));
     }
 
     // --------------------------------------------------------------- internals
 
-    private String readVerificationContext(String onboardingReference, String gstinNumber, Authentication authentication) {
-        MerchantOnboarding app = findOnboardingReadOnly(onboardingReference);
+    private GstinVerificationDecision beginOrResolveGstinVerification(
+            String onboardingReference, String gstinNumber, Authentication authentication) {
+        MerchantOnboarding app = findOnboardingForUpdate(onboardingReference);
         verifyMerchantOwnership(app, authentication);   // ownership
         requireEditable(app);                           // DRAFT / NEEDS_CORRECTION
         // Details are optional: GSTIN may be verified before final Step 3 PUT.
-        return validateGstin(gstinNumber);
+        String gstin = validateGstin(gstinNumber);
+        MerchantOnboardingDetails details =
+                detailsRepository.findByOnboarding_Id(app.getId()).orElseGet(() -> newDetails(app));
+
+        String savedGstin = normalizeGstin(details.getGstin());
+        String verifiedGstin = normalizeGstin(details.getGstinVerifiedGstin());
+        boolean sameGstin = gstin.equals(savedGstin);
+
+        if (sameGstin
+                && details.getGstinVerificationStatus() == RegistryVerificationStatus.VERIFIED
+                && gstin.equals(verifiedGstin)) {
+            return GstinVerificationDecision.reuse(toResponse(app.getOnboardingReference(), details, gstin));
+        }
+
+        if (sameGstin
+                && details.getGstinVerificationStatus() == RegistryVerificationStatus.PENDING
+                && !isStalePendingAttempt(details)) {
+            throw new BusinessException("GSTIN_VERIFICATION_IN_PROGRESS",
+                    "GSTIN verification is already in progress for this GSTIN. Please wait for the current attempt to complete.",
+                    HttpStatus.CONFLICT);
+        }
+
+        if (!sameGstin) {
+            resetGstinVerification(details);
+        }
+        details.setGstin(gstin);
+        details.setGstinVerificationStatus(RegistryVerificationStatus.PENDING);
+        details.setGstinVerificationReference(null);
+        detailsRepository.saveAndFlush(details);
+        return GstinVerificationDecision.start(gstin);
+    }
+
+    private MerchantOnboardingDetails newDetails(MerchantOnboarding app) {
+        MerchantOnboardingDetails details = new MerchantOnboardingDetails();
+        details.setOnboarding(app);
+        app.setDetails(details);
+        return details;
+    }
+
+    private static boolean isStalePendingAttempt(MerchantOnboardingDetails details) {
+        Instant updatedAt = details.getUpdatedAt();
+        return updatedAt == null || updatedAt.isBefore(Instant.now().minus(PENDING_ATTEMPT_RECOVERY_TIMEOUT));
+    }
+
+    private record GstinVerificationDecision(String gstin, GstinVerificationResponse response) {
+        static GstinVerificationDecision reuse(GstinVerificationResponse response) {
+            return new GstinVerificationDecision(null, response);
+        }
+
+        static GstinVerificationDecision start(String gstin) {
+            return new GstinVerificationDecision(gstin, null);
+        }
     }
 
     private GstinVerificationResponse persistVerification(String onboardingReference, String gstin,
@@ -100,7 +163,13 @@ public class GstinVerificationService {
         verifyMerchantOwnership(app, authentication);   // re-check under lock
         requireEditable(app);
 
-        MerchantOnboardingDetails details = detailsRepository.findByOnboarding_Id(app.getId()).orElse(null);
+        MerchantOnboardingDetails details = detailsRepository.findByOnboarding_Id(app.getId())
+                .orElse(app.getDetails());
+        if (details == null
+                || details.getGstinVerificationStatus() != RegistryVerificationStatus.PENDING
+                || !gstin.equals(normalizeGstin(details.getGstin()))) {
+            return toResponse(app.getOnboardingReference(), details, gstin);
+        }
 
         if (result.verified()) {
             if (details == null) {
